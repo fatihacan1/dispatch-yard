@@ -1,0 +1,15 @@
+[
+  { "id": "shop", "name": "Shop", "group": "Work", "ssh": "root@203.0.113.10" },
+  {
+    "id": "staging",
+    "name": "Staging",
+    "group": "Work",
+    "ssh": "deploy@203.0.113.20",
+    "sshPort": 2222,
+    "sshKey": "C:/Users/you/.ssh/staging_ed25519",
+    "sshOpts": ["-o", "ProxyJump=jump@203.0.113.1"],
+    "kubeconfigCommand": "sudo -n cat /etc/kubernetes/admin.conf",
+    "context": "",
+    "unlocked": false
+  }
+]

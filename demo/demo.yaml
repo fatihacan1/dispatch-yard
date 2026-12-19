@@ -1,0 +1,109 @@
+# A small shop with some things broken on purpose, to see what Switchyard says about them.
+#   kubectl apply -f demo/demo.yaml        kubectl delete namespace shop
+apiVersion: v1
+kind: Namespace
+metadata: { name: shop }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: web-settings, namespace: shop }
+data: { GREETING: "hello", LOG_LEVEL: "info" }
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: postgres-login, namespace: shop }
+stringData: { POSTGRES_PASSWORD: "demo-only" }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: storefront, namespace: shop }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: storefront } }
+  template:
+    metadata: { labels: { app: storefront } }
+    spec:
+      containers:
+        - { name: nginx, image: "nginx:alpine", ports: [{ name: http, containerPort: 80 }], envFrom: [{ configMapRef: { name: web-settings } }], resources: { limits: { memory: 64Mi } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: storefront, namespace: shop }
+spec: { selector: { app: storefront }, ports: [{ port: 80, targetPort: http }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: storefront, namespace: shop }
+spec:
+  tls: [{ hosts: [shop.example.com] }]
+  rules:
+    - { host: shop.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: storefront, port: { number: 80 } } } }] } }
+    - { host: old.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: old-site, port: { number: 80 } } } }] } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: postgres, namespace: shop }
+spec:
+  serviceName: postgres
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - { name: postgres, image: "postgres:17-alpine", ports: [{ containerPort: 5432 }], envFrom: [{ secretRef: { name: postgres-login } }], env: [{ name: PGDATA, value: /data/pg }], volumeMounts: [{ name: data, mountPath: /data }] }
+  volumeClaimTemplates:
+    - { metadata: { name: data }, spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 1Gi } } } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: shop }
+spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: shop }
+spec:
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec: { containers: [{ name: redis, image: "redis:alpine", ports: [{ containerPort: 6379 }] }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: shop }
+spec: { selector: { app: redis }, ports: [{ port: 6379 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: checkout, namespace: shop }
+spec:
+  selector: { matchLabels: { app: checkout } }
+  template:
+    metadata: { labels: { app: checkout } }
+    spec: { containers: [{ name: checkout, image: "busybox", command: [sh, -c, "echo starting checkout; sleep 2; echo 'cannot reach payments: connection refused' >&2; exit 1"] }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: checkout, namespace: shop }
+spec: { selector: { app: checkout }, ports: [{ port: 8080 }] }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: checkout, namespace: shop }
+spec: { rules: [{ host: pay.example.com, http: { paths: [{ path: /, pathType: Prefix, backend: { service: { name: checkout, port: { number: 8080 } } } }] } }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: mailer, namespace: shop }
+spec:
+  selector: { matchLabels: { app: mailer } }
+  template:
+    metadata: { labels: { app: mailer } }
+    spec: { containers: [{ name: mailer, image: "example.invalid/mailer:1.0" }] }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: nightly-backup, namespace: shop }
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate: { spec: { template: { spec: { restartPolicy: Never, containers: [{ name: backup, image: busybox, command: [sh, -c, "echo backing up; sleep 3; echo done"] }] } } } }
