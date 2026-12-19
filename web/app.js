@@ -54,7 +54,7 @@ function Forget({ c, refresh }) {
 function Servers({ list, refresh }) {
   const [on, pick] = useState(''), [name, set] = useState(''), [group, put] = useState(''), [say, tell] = useState(''), [busy, work] = useState(false)
   const join = async (e) => { e.preventDefault(); work(true); tell(''); try { const r = await api('/clusters', 'POST', { server: on, name, group }); await refresh(); location.hash = link(r.id) } catch (x) { tell(x.message); work(false) } }
-  return html`<ul class="servers" aria-label="Your servers in Dispatch">${list.map((s) => html`<li key=${s.id} class=${on === s.id ? 'on' : ''}><button aria-expanded=${on === s.id} onClick=${() => { pick(on === s.id ? '' : s.id); set(''); tell('') }}>${s.icon ? html`<img class="logo face" src=${s.icon} width="40" height="40" alt="" />` : html`<${Logo} size="40" />`}<span><b>${s.name}</b><small>${s.host}</small></span></button>
+  return html`<p class="aside">Your servers in Dispatch. Yard connects to one only after you press <b>Look for its cluster</b>.</p><ul class="servers" aria-label="Your servers in Dispatch">${list.map((s) => html`<li key=${s.id} class=${on === s.id ? 'on' : ''}><button aria-expanded=${on === s.id} onClick=${() => { pick(on === s.id ? '' : s.id); set(''); tell('') }}>${s.icon ? html`<img class="logo face" src=${s.icon} width="40" height="40" alt="" />` : html`<${Logo} size="40" />`}<span><b>${s.name}</b><small>${s.host}</small></span></button>
     ${on === s.id && html`<form onSubmit=${join}><label class="field"><span>Name here, if it should differ</span><input placeholder=${s.name} value=${name} onInput=${(e) => set(e.target.value)} /></label><label class="field"><span>Project, if you like</span><input placeholder="Shop" value=${group} onInput=${(e) => put(e.target.value)} /></label>${say && html`<p class="why" role="alert">${say}</p>`}<button class="main" disabled=${busy}>${busy ? 'Looking' : 'Look for its cluster'}</button></form>`}</li>`)}</ul>`
 }
 
@@ -107,7 +107,7 @@ function Jobs({ c, m, refresh }) {
   return html`<div class="bar"><h2>${count(list.length, 'job')}</h2>${m.jobs.some((j) => j.system) && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System jobs</span></label>`}</div>
     ${!list.length ? html`<${Note} title="No jobs">A CronJob or a Job shows up here with its last runs.<//>` : html`<ul class="jobs">${list.map((j) => html`<li key=${j.ns + j.name}><div class="top"><span><b><a href=${link(c.id, 'all', j.kind === 'CronJob' ? 'cronjobs.batch' : 'jobs.batch', j.ns, j.name)}>${j.name}</a></b><small>${j.kind === 'CronJob' ? (j.paused ? 'Paused. ' : '') + CRON(j.schedule) + (j.zone ? ` (${j.zone})` : '') : 'Runs once'}, in ${j.ns}</small></span>
         ${j.kind === 'CronJob' && html`<span class="row"><button class="plainbtn" onClick=${() => pose(j, 'run')}>Run now</button><button class="text" onClick=${() => pose(j, j.paused ? 'resume' : 'pause')}>${j.paused ? 'Resume' : 'Pause'}</button></span>`}</div>
-      ${j.runs.length ? html`<ol class="runs">${j.runs.slice(0, 5).map((r) => html`<li key=${r.name}><button disabled=${!r.pods.length} aria-expanded=${log === r.name} onClick=${() => read(log === r.name ? null : r.name)}><b class=${r.state}>${RUN[r.state]}</b><span>${ago(r.started)} ago${r.ended ? `, took ${ago(new Date(Date.now() - (new Date(r.ended) - new Date(r.started))))}` : ''}</span></button>${log === r.name && html`<${Logs} c=${c} ns=${j.ns} pods=${r.pods.map((name) => ({ name, containers: [] }))} cmd=${kubectl(c, 'logs', 'job/' + r.name, '-n', j.ns)} />`}</li>`)}</ol>` : html`<p class="aside">It has not run yet.</p>`}${ask?.id === j.ns + j.name && html`<${Ask} c=${c} ask=${ask} close=${() => setAsk(null)} refresh=${refresh} />`}</li>`)}</ul>`}`
+      ${j.runs.length ? html`<ol class="runs">${j.runs.slice(0, 5).map((r) => html`<li key=${r.name}><button disabled=${!r.pods.length} title=${r.pods.length ? null : 'Its pod is gone, and its log with it'} aria-expanded=${log === r.name} onClick=${() => read(log === r.name ? null : r.name)}><b class=${r.state}>${RUN[r.state]}</b><span>${ago(r.started)} ago${r.ended ? `, took ${ago(new Date(Date.now() - (new Date(r.ended) - new Date(r.started))))}` : ''}${r.pods.length ? '' : ', log is gone'}</span></button>${log === r.name && html`<${Logs} c=${c} ns=${j.ns} pods=${r.pods.map((name) => ({ name, containers: [] }))} cmd=${kubectl(c, 'logs', 'job/' + r.name, '-n', j.ns)} />`}</li>`)}</ol>` : html`<p class="aside">It has not run yet.</p>`}${ask?.id === j.ns + j.name && html`<${Ask} c=${c} ask=${ask} close=${() => setAsk(null)} refresh=${refresh} />`}</li>`)}</ul>`}`
 }
 
 function Machines({ c, m }) {
@@ -133,14 +133,15 @@ const weigh = (x) => {
 }
 const order = (a, b) => { a = weigh(a); b = weigh(b); return typeof a === typeof b ? (a < b ? -1 : a > b ? 1 : 0) : typeof a === 'number' ? -1 : 1 }
 const ILL = /^(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Error|Failed|Pending|Degraded|OutOfSync|NotReady|Lost|Warning)$/
-function Table({ c, kind }) {
+function Table({ c, kind, told }) {
   const [t, error] = usePoll(`/c/${c.id}/table?` + query({ group: kind.group, version: kind.version, plural: kind.plural }), 8000), [find, set] = useState(''), [ns, pick] = useState(''), [by, sort] = useState(null)
   const id = idOf(kind), about = KNOWN.find(([k]) => k === kind.kind), spaces = [...new Set((t?.rows || []).map((r) => r.ns))].sort(), named = Math.max(0, t?.columns.indexOf('Name') ?? 0)
   const rows = (t?.rows || []).filter((r) => (!ns || r.ns === ns) && (!find || (r.ns + ' ' + r.cells.join(' ')).toLowerCase().includes(find.toLowerCase())))
+  useEffect(() => { if (t) told(id, t.rows.length + (t.more || 0)) }, [t])
   if (by) { const cell = (r) => by.col < 0 ? r.ns : r.cells[by.col]; rows.sort((a, b) => order(cell(a), cell(b)) * (by.down ? -1 : 1)) }
   const head = (word, col) => html`<th key=${col} aria-sort=${by?.col === col ? (by.down ? 'descending' : 'ascending') : null}><button title="Sort" onClick=${() => sort(by?.col !== col ? { col } : by.down ? null : { col, down: true })}>${word}${by?.col === col && html`<${Icon} name=${by.down ? 'down' : 'up'} size="14" />`}</button></th>`
   const ill = (r, x) => ILL.test(x) || /^(\d+)\/(\d+)$/.test(x) && x.split('/')[0] !== x.split('/')[1] && !r.cells.includes('Completed')
-  return html`<div class="bar"><h2>${SHORT[kind.kind] || kind.kind}${t && html`<small>${rows.length}</small>`}</h2>${kind.namespaced && html`<select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>`}<label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Any word in the list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label><a class="plainbtn" href=${link(c.id, 'new')}>New</a></div>
+  return html`<div class="bar"><h2>${SHORT[kind.kind] || kind.kind}${t && html`<small>${rows.length}</small>`}</h2>${kind.namespaced && html`<select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>`}<label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Any word in the list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label><a class="plainbtn" href=${link(c.id, 'new', ...(ns ? [ns] : []))}>New</a></div>
     ${about && html`<p class="aside">${about[1]}</p>`}
     ${error && !t ? html`<${Note} title="This list could not be read">${error}<//>` : !t ? html`<${Wait}>Reading<//>` : !rows.length ? html`<${Note} title=${find || ns ? 'No match' : 'None'}>${find || ns ? 'Try a shorter word or all namespaces.' : 'The cluster has none of these.'}<//>`
     : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table class="list"><thead><tr>${kind.namespaced && head('Namespace', -1)}${t.columns.map(head)}</tr></thead><tbody>${rows.map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td data-label="Namespace">${r.ns}</td>`}${r.cells.map((x, i) => html`<td data-label=${t.columns[i]} class=${(i === named ? 'named ' : '') + (ill(r, String(x)) ? 'bad' : '')}>${i === named ? html`<a href=${link(c.id, 'all', id, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
@@ -170,7 +171,8 @@ function Board({ c, groups, counts }) {
 }
 function Everything({ c, m, rest, refresh }) {
   const [kinds, error] = usePoll(`/c/${c.id}/kinds`, 0), [find, set] = useState(''), [more, show] = useState(false)
-  const [helm] = usePoll(`/c/${c.id}/helm`, 0), [counts] = usePoll(`/c/${c.id}/counts`, 30000)
+  const [helm] = usePoll(`/c/${c.id}/helm`, 0), [asked] = usePoll(`/c/${c.id}/counts`, 30000), [known, know] = useState({}), counts = asked && { ...asked, ...known }
+  useEffect(() => know({}), [asked])
   if (error) return html`<${Note} title="The kinds could not be read">${error}<//>`
   if (!kinds) return html`<${Wait}>Asking the cluster what it has<//>`
   const { groups, addons, rare } = sorted(kinds)
@@ -178,7 +180,7 @@ function Everything({ c, m, rest, refresh }) {
     const k = kinds.find((k) => idOf(k) === rest[0]); if (!k) return html`<${Note} title="This cluster does not know that kind" />`
     if (rest[2]) return html`<${ObjectPage} key=${rest.slice(0, 3).join('/')} c=${c} m=${m} kind=${k} ns=${rest[1]} name=${rest[2]} view=${rest[3] || ''} refresh=${refresh} />`
     const near = groups.find((g) => g.kinds.includes(k)) || { name: 'Add-ons', color: '--l6', kinds: addons.includes(k) ? addons.slice(0, 10) : [k] }
-    return html`<nav class="near" aria-label=${near.name} style=${{ '--c': `var(${near.color})` }}><a class="up" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />All</a>${near.kinds.map((x) => html`<a key=${idOf(x)} href=${link(c.id, 'all', idOf(x))} aria-current=${x === k ? 'page' : null}>${SHORT[x.kind] || x.kind}<b>${counts?.[idOf(x)] ?? ''}</b></a>`)}</nav><${Table} key=${rest[0]} c=${c} kind=${k} />`
+    return html`<nav class="near" aria-label=${near.name} style=${{ '--c': `var(${near.color})` }}><a class="up" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />All</a>${near.kinds.map((x) => html`<a key=${idOf(x)} href=${link(c.id, 'all', idOf(x))} aria-current=${x === k ? 'page' : null}>${SHORT[x.kind] || x.kind}<b>${counts?.[idOf(x)] ?? ''}</b></a>`)}</nav><${Table} key=${rest[0]} c=${c} kind=${k} told=${(id, n) => know((o) => o[id] === n ? o : { ...o, [id]: n })} />`
   }
   const word = find.trim().toLowerCase(), fits = (...w) => w.join(' ').toLowerCase().includes(word)
   const used = addons.filter((k) => counts?.[idOf(k)] > 0).sort((a, b) => counts[idOf(b)] - counts[idOf(a)])
@@ -197,7 +199,7 @@ function Everything({ c, m, rest, refresh }) {
     : html`<${Board} c=${c} groups=${board} counts=${counts} />
       ${hidden.length > 0 && html`<button class="text" aria-expanded=${more} onClick=${() => show(!more)}>${more ? 'Hide the rare kinds' : `Show ${hidden.length} rare kinds`}</button>${more && html`<p class="rare">${hidden.map((k) => html`<a key=${idOf(k)} href=${link(c.id, 'all', idOf(k))} title=${k.group}>${k.kind}${counts?.[idOf(k)] ? html`<b>${counts[idOf(k)]}</b>` : ''}</a>`)}</p>`}`}
       <div class="pair">
-        ${helm?.length > 0 && html`<section><h2>Installed with Helm</h2><table><thead><tr><th>Release</th><th>Version</th><th>Namespace</th><th>Status</th></tr></thead><tbody>${helm.map((h) => html`<tr key=${h.ns + h.name}><td><b>${h.name}</b></td><td>${h.version}</td><td>${h.ns}</td><td class=${h.status === 'deployed' ? '' : 'bad'}>${h.status}</td></tr>`)}</tbody></table></section>`}
+        ${helm && !helm.length && html`<section><h2>Installed with Helm</h2><p class="aside">Nothing. A Helm release shows up here by itself.</p></section>`}${helm?.length > 0 && html`<section><h2>Installed with Helm</h2><table><thead><tr><th>Release</th><th>Version</th><th>Namespace</th><th>Status</th></tr></thead><tbody>${helm.map((h) => html`<tr key=${h.ns + h.name}><td><b>${h.name}</b></td><td>${h.version}</td><td>${h.ns}</td><td class=${h.status === 'deployed' ? '' : 'bad'}>${h.status}</td></tr>`)}</tbody></table></section>`}
         ${m.events.length > 0 && html`<section><h2>Latest warnings</h2><${Warnings} c=${c} list=${m.events.slice(0, 10)} /></section>`}
       </div>`}`
 }
@@ -212,7 +214,7 @@ function Cluster({ c, r, refreshList }) {
   if (!m) return error ? html`<${Note} title="The cluster could not be read">${error}<//>` : html`<${Wait}>Reading ${c.name}<//>`
   const cc = { ...c, provider: m.provider && CLOUD[m.provider] ? m.provider : c.provider }
   return html`${error && html`<p class="why">${error}</p>`}
-    ${r.tab === 'jobs' ? html`<${Jobs} c=${cc} m=${m} refresh=${refresh} />` : r.tab === 'machines' ? html`<${Machines} c=${cc} m=${m} />` : r.tab === 'all' ? html`<${Everything} c=${cc} m=${m} rest=${r.rest} refresh=${refresh} />` : r.tab === 'new' ? html`<${New} c=${cc} m=${m} refresh=${refresh} />` : html`<${MapView} c=${cc} m=${m} refresh=${refresh} />`}
+    ${r.tab === 'jobs' ? html`<${Jobs} c=${cc} m=${m} refresh=${refresh} />` : r.tab === 'machines' ? html`<${Machines} c=${cc} m=${m} />` : r.tab === 'all' ? html`<${Everything} c=${cc} m=${m} rest=${r.rest} refresh=${refresh} />` : r.tab === 'new' ? html`<${New} key=${r.rest[0] || ''} start=${r.rest[0] || ''} c=${cc} m=${m} refresh=${refresh} />` : html`<${MapView} c=${cc} m=${m} refresh=${refresh} />`}
     ${open && (l ? html`<${Detail} c=${cc} m=${m} l=${l} view=${r.rest[1] || ''} refresh=${refresh} close=${() => { location.hash = link(c.id, 'map') }} />` : html`<aside class="detail"><header><span><h2>This app is gone</h2></span><a class="mini shut" href=${link(c.id, 'map')} aria-label="Close"><${Icon} name="close" /></a></header></aside>`)}`
 }
 

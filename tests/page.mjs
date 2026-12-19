@@ -22,6 +22,7 @@ const tests = {
   },
   async 'the map shows the shop and what is broken'() {
     const p = await open(`${BASE}/#/${ID}`)
+    assert.equal(await p.evaluate(() => [...document.querySelectorAll('.ring.wide i')].filter((i) => i.offsetWidth > 8).length), 0)
     for (const t of ['checkout is down', 'mailer is down', 'old.example.com leads nowhere', 'shop.example.com']) await p.getByText(t).first().waitFor()
   },
   async 'a service opens on this computer and closes again'() {
@@ -110,9 +111,23 @@ const tests = {
     await write(`apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ${name}, namespace: shop}\ndata: {COLOUR: red}\n---\napiVersion: v1\nkind: Secret\nmetadata: {name: ${name}, namespace: shop}\nstringData: {KEY: first-value}`)
     await p.getByRole('button', { name: 'Check' }).click(); await p.getByText('New', { exact: true }).nth(1).waitFor(); assert.equal(has('cm'), '', 'a check changes nothing')
     await p.getByRole('button', { name: 'Apply to' }).click(); await p.getByText('Done.').waitFor(); assert.ok(has('cm') && has('secret'))
-    await p.goto(`${BASE}/#/${ID}/all/secrets/shop/${name}`); await p.getByRole('button', { name: 'Edit' }).click(); await p.getByLabel('New value').fill('second-value'); await p.getByRole('button', { name: 'Save' }).click()
+    await p.goto(`${BASE}/#/${ID}/all/secrets/shop/${name}`); await p.getByRole('button', { name: 'Edit' }).click(); await p.getByLabel('New value').fill('second-value'); assert.ok(!(await p.locator('.keyform .command').innerText()).includes('second')); await p.getByRole('button', { name: 'Save to the cluster' }).click()
     await until('the new value', () => Buffer.from(kubectl('get', 'secret', name, '-o', 'jsonpath={.data.KEY}'), 'base64').toString() === 'second-value')
     for (const k of ['secrets', 'configmaps']) { await p.goto(`${BASE}/#/${ID}/all/${k}/shop/${name}`); await p.getByRole('button', { name: 'Delete' }).click(); await p.locator('.hold').hover(); await p.mouse.down(); await p.waitForTimeout(1100); await p.mouse.up(); await until('it is gone', () => !has(k)) }
+  },
+  async 'what prepares a pod, a failing check and broken YAML are told apart'() {
+    const name = 'check-' + Date.now(), f = { input: JSON.stringify({ apiVersion: 'apps/v1', kind: 'Deployment', metadata: { name }, spec: { selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name } }, spec: { initContainers: [{ name: 'first', image: 'busybox', command: ['sh', '-c', 'echo prepared'] }], containers: [{ name: 'web', image: 'nginx:alpine', readinessProbe: { httpGet: { path: '/nope', port: 80 }, periodSeconds: 2 }, resources: { limits: { memory: '64Mi' } } }] } } } }) }
+    try {
+      execFileSync('kubectl', ['--context', 'docker-desktop', '-n', 'shop', 'apply', '-f', '-'], f)
+      const p = await open(app('Deployment', name)); await p.getByText('64Mi memory, the same as its limit').waitFor({ timeout: 15000 }); const line = async () => (await (await fetch(`${BASE}/api/c/${ID}/map`)).json()).lines.find((l) => l.name === name)
+      await until('its state', async () => (await line())?.pods[0]?.phase === 'Running', 20000); let l = await line(); assert.ok(['starting', 'down'].includes(l.state)); assert.notEqual(l.pods[0].reason, 'Completed'); assert.deepEqual(l.pods[0].init, ['first'])
+      await p.getByRole('tab', { name: 'Logs' }).click(); await p.getByLabel('Container').selectOption('first'); await p.locator('.out', { hasText: 'prepared' }).waitFor()
+      await p.getByRole('tab', { name: 'Shell' }).click(); await p.getByRole('button', { name: 'Add a helper' }).click(); await p.locator('.shell select option', { hasText: 'yard-debug' }).waitFor({ state: 'attached', timeout: 25000 }); await p.locator('.xterm-screen').waitFor(); await p.waitForTimeout(1200); await p.keyboard.type('wget -qO- localhost | grep -c Welcome\n'); await until('an answer', async () => /\n\s*[12]\s*\n/.test(await p.locator('.xterm-rows').innerText()), 8000)
+      await p.getByRole('tab', { name: 'YAML' }).click(); await p.locator('.cm-content').click(); await p.keyboard.press('Control+Home'); await p.keyboard.type('broken: [ '); await p.getByRole('button', { name: 'Review the change' }).click(); await p.locator('.yaml .why').waitFor(); assert.equal(await p.locator('.diff').count(), 0)
+    } finally { kubectl('delete', 'deploy', name, '--wait=false') }
+  },
+  async 'addresses nobody serves say so, and New keeps the namespace'() {
+    const p = await open(`${BASE}/#/${ID}`); await p.getByText('no ingress controller').first().waitFor(); await p.getByLabel('Namespace').selectOption('shop'); await p.getByRole('link', { name: 'New', exact: true }).click(); assert.equal(await p.getByLabel('Namespace').inputValue(), 'shop')
   },
   async 'a machine takes no new apps and then takes them again'() {
     const p = await open(`${BASE}/#/${ID}/all/nodes`), closed = () => kubectl('get', 'nodes', '-o', 'jsonpath={.items[0].spec.unschedulable}') === 'true'

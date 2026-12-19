@@ -22,7 +22,7 @@ const PRIVATE: [(u64, &str); 12] = [
 ];
 
 /// Parts a cluster may simply not have. Their absence is not worth a word.
-const OPTIONAL: [&str; 6] = ["podmetrics", "nodemetrics", "traefik", "httproutes", "gateways", "hpas"];
+const OPTIONAL: [&str; 7] = ["classes", "podmetrics", "nodemetrics", "traefik", "httproutes", "gateways", "hpas"];
 
 type Raw = HashMap<&'static str, Value>;
 type Pods<'a> = BTreeMap<(String, String, String), Vec<&'a Value>>;
@@ -41,7 +41,7 @@ pub async fn map(c: &Arc<Cluster>) -> Result<Value> {
 }
 
 async fn build(c: &Arc<Cluster>, cl: Client) -> Result<Value> {
-    let paths: [(&'static str, &str); 19] = [
+    let paths: [(&'static str, &str); 20] = [
         ("pods", "/api/v1/pods"),
         ("services", "/api/v1/services"),
         ("nodes", "/api/v1/nodes"),
@@ -55,6 +55,7 @@ async fn build(c: &Arc<Cluster>, cl: Client) -> Result<Value> {
         ("jobs", "/apis/batch/v1/jobs"),
         ("cronjobs", "/apis/batch/v1/cronjobs"),
         ("ingresses", "/apis/networking.k8s.io/v1/ingresses"),
+        ("classes", "/apis/networking.k8s.io/v1/ingressclasses"),
         ("hpas", "/apis/autoscaling/v2/horizontalpodautoscalers"),
         ("podmetrics", "/apis/metrics.k8s.io/v1beta1/pods"),
         ("nodemetrics", "/apis/metrics.k8s.io/v1beta1/nodes"),
@@ -141,7 +142,9 @@ fn owner(v: &Value) -> (&str, &str) {
 fn trouble(p: &Value) -> Option<(String, String)> {
     let phase = str_at(p, "/status/phase");
     if phase == "Succeeded" { return None }
-    for s in arr(p, "/status/initContainerStatuses").chain(arr(p, "/status/containerStatuses")) {
+    let always = str_at(p, "/spec/restartPolicy") == "Always";
+    // What prepares a pod is meant to end; only the containers after it are meant to run on.
+    for (s, main) in arr(p, "/status/initContainerStatuses").map(|s| (s, false)).chain(arr(p, "/status/containerStatuses").map(|s| (s, true))) {
         let last = str_at(s, "/lastState/terminated/reason");
         if let Some(w) = s.pointer("/state/waiting") {
             let r = str_at(w, "/reason");
@@ -151,10 +154,11 @@ fn trouble(p: &Value) -> Option<(String, String)> {
             }
         }
         if let Some(t) = s.pointer("/state/terminated") && t["exitCode"].as_i64().unwrap_or(0) != 0 {
-            return Some((str_at(t, "/reason").into(), format!("exit code {}", t["exitCode"])));
+            let again = always && str_at(t, "/reason") == "Error" && s["restartCount"].as_u64().unwrap_or(0) > 1;
+            return Some((if again { "CrashLoopBackOff" } else { str_at(t, "/reason") }.into(), format!("exit code {}", t["exitCode"])));
         }
         // Ended without an error, but this pod is meant to run on.
-        if s.pointer("/state/terminated").is_some() && str_at(p, "/spec/restartPolicy") == "Always" { return Some(("Completed".into(), "exit code 0".into())) }
+        if main && always && s.pointer("/state/terminated").is_some() { return Some(("Completed".into(), "exit code 0".into())) }
         if last == "OOMKilled" && age(str_at(s, "/lastState/terminated/finishedAt")) < 3600 { return Some((last.into(), String::new())) }
     }
     if phase == "Pending" && let Some(c) = arr(p, "/status/conditions").find(|c| c["type"] == "PodScheduled" && c["status"] == "False") {
@@ -164,7 +168,10 @@ fn trouble(p: &Value) -> Option<(String, String)> {
         let r = str_at(p, "/status/reason");
         return Some((if r.is_empty() { "Failed" } else { r }.into(), str_at(p, "/status/message").into()));
     }
-    if phase == "Running" && !ready(p) && age(str_at(p, "/metadata/creationTimestamp")) > 60 { return Some(("NotReady".into(), String::new())) }
+    if phase == "Running" && !ready(p) && age(str_at(p, "/metadata/creationTimestamp")) > 60 {
+        let who: Vec<&str> = arr(p, "/status/containerStatuses").filter(|s| s["ready"] != true).map(|s| str_at(s, "/name")).collect();
+        return Some(("NotReady".into(), who.join(", ")))
+    }
     None
 }
 
@@ -186,18 +193,23 @@ fn pod_json(p: &Value, load: &HashMap<(String, String), (f64, f64)>) -> Value {
         "node": p["spec"]["nodeName"],
         "created": p["metadata"]["creationTimestamp"],
         "containers": arr(p, "/spec/containers").map(|c| c["name"].clone()).collect::<Vec<_>>(),
+        "init": arr(p, "/spec/initContainers").map(|c| c["name"].clone()).collect::<Vec<_>>(),
         "cpu": u.map(|u| u.0),
         "mem": u.map(|u| u.1),
         "memLimit": limit("memory"),
     })
 }
 
-struct Door { ns: String, via: &'static str, name: String, host: String, path: String, tls: bool, service: String, port: Value }
+struct Door { ns: String, via: &'static str, name: String, host: String, path: String, tls: bool, cert: bool, idle: bool, service: String, port: Value }
 
 /// Every address that leads into the cluster: Ingress, Traefik's IngressRoute and the Gateway API.
 fn doors(raw: &Raw) -> Vec<Door> {
     let mut out = vec![];
+    let nobody = raw.contains_key("classes") && all(raw, "classes").next().is_none();
     for i in all(raw, "ingresses") {
+        // An Ingress is only a wish: without a controller nobody opens its address.
+        let idle = nobody && arr(i, "/status/loadBalancer/ingress").next().is_none();
+        let own = arr(i, "/spec/tls").any(|t| !str_at(t, "/secretName").is_empty());
         let note = |k: &str| i["metadata"]["annotations"][k].as_str().unwrap_or("");
         let always = note("traefik.ingress.kubernetes.io/router.tls") == "true"
             || note("traefik.ingress.kubernetes.io/router.entrypoints") == "websecure"
@@ -206,7 +218,7 @@ fn doors(raw: &Raw) -> Vec<Door> {
         let named: Vec<&str> = arr(i, "/spec/tls").flat_map(|t| arr(t, "/hosts")).filter_map(Value::as_str).collect();
         let covers = |host: &str| named.iter().any(|t| *t == host || t.strip_prefix("*.").is_some_and(|s| host.split_once('.').is_some_and(|h| h.1 == s)));
         let mut push = |host: &str, path: &str, b: &Value| out.push(Door {
-            ns: ns(i).into(), via: "Ingress", name: name(i).into(), host: host.into(), path: path.into(), tls: always || covers(host),
+            ns: ns(i).into(), via: "Ingress", name: name(i).into(), host: host.into(), path: path.into(), tls: always || covers(host), cert: own || named.is_empty(), idle,
             service: str_at(b, "/service/name").into(),
             port: b.pointer("/service/port/number").or(b.pointer("/service/port/name")).cloned().unwrap_or_default(),
         });
@@ -220,7 +232,7 @@ fn doors(raw: &Raw) -> Vec<Door> {
             for s in arr(r, "/services").filter(|s| s["kind"].as_str().unwrap_or("Service") == "Service") {
                 out.push(Door {
                     ns: s["namespace"].as_str().unwrap_or(ns(i)).into(), via: "IngressRoute", name: name(i).into(), host: inside("Host"), path: inside("PathPrefix"),
-                    tls: i["spec"]["tls"].is_object(), service: str_at(s, "/name").into(), port: s["port"].clone(),
+                    tls: i["spec"]["tls"].is_object(), cert: true, idle: false, service: str_at(s, "/name").into(), port: s["port"].clone(),
                 })
             }
         }
@@ -233,7 +245,7 @@ fn doors(raw: &Raw) -> Vec<Door> {
                 for h in arr(i, "/spec/hostnames").filter_map(Value::as_str) {
                     out.push(Door {
                         ns: b["namespace"].as_str().unwrap_or(ns(i)).into(), via: "HTTPRoute", name: name(i).into(), host: h.into(),
-                        path: str_at(r, "/matches/0/path/value").into(), tls, service: str_at(b, "/name").into(), port: b["port"].clone(),
+                        path: str_at(r, "/matches/0/path/value").into(), tls, cert: true, idle: false, service: str_at(b, "/name").into(), port: b["port"].clone(),
                     })
                 }
             }
@@ -243,7 +255,7 @@ fn doors(raw: &Raw) -> Vec<Door> {
 }
 
 fn door_json(d: &Door, broken: &str) -> Value {
-    json!({ "via": d.via, "name": d.name, "host": d.host, "path": d.path, "tls": d.tls, "service": d.service, "port": d.port, "broken": broken })
+    json!({ "via": d.via, "name": d.name, "host": d.host, "path": d.path, "tls": d.tls, "cert": d.cert, "idle": d.idle, "service": d.service, "port": d.port, "broken": broken })
 }
 fn service_json(s: &Value) -> Value {
     let public: Vec<Value> = arr(s, "/status/loadBalancer/ingress").map(|i| if i["ip"].is_string() { i["ip"].clone() } else { i["hostname"].clone() }).chain(arr(s, "/spec/externalIPs").cloned()).collect();
@@ -310,9 +322,15 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
             "Pod" => (1, ready(w) as u64),
             _ => (n(&w["spec"]["replicas"], 1), n(&w["status"]["readyReplicas"], 0)),
         };
-        let pj: Vec<Value> = mine.iter().map(|p| pod_json(p, &load)).collect();
+        let mut pj: Vec<Value> = mine.iter().map(|p| pod_json(p, &load)).collect();
+        // The cluster says why a check fails; that is worth more than "not ready".
+        for p in pj.iter_mut().filter(|p| p["reason"] == "NotReady") {
+            if let Some(e) = all(raw, "events").filter(|e| e["reason"] == "Unhealthy" && self::ns(e) == ns && e["involvedObject"]["name"] == p["name"]).last() { p["message"] = format!("{}: {}", str_at(p, "/message"), str_at(e, "/message")).into() }
+        }
+        // Kubernetes may refuse to make a copy at all, for example over a quota.
+        let refused = arr(w, "/status/conditions").find(|c| c["type"] == "ReplicaFailure" && c["status"] == "True").map(|c| str_at(c, "/message").to_string());
         let bad = pj.iter().find(|p| !p["reason"].is_null());
-        let fresh = age(str_at(w, "/metadata/creationTimestamp")) < 60 || pj.iter().any(|p| age(str_at(p, "/created")) < 60);
+        let fresh = refused.is_none() && (pj.len() as u64) < want || age(str_at(w, "/metadata/creationTimestamp")) < 60 || pj.iter().any(|p| age(str_at(p, "/created")) < 60);
         let state = if want == 0 || kind == "Pod" && str_at(w, "/status/phase") == "Succeeded" { "off" }
             else if have < want && bad.is_none() && fresh { "starting" }
             else if have == 0 { "down" }
@@ -337,7 +355,7 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
             all(raw, "pvcs").find(|p| self::ns(p) == ns && name(p) == *c).map(|p| disk_json(p, usage)).unwrap_or_else(|| json!({ "name": c, "status": "Missing" }))
         }).collect();
         if state == "down" || state == "warn" {
-            alerts.push(json!({ "code": "app", "level": state, "ns": ns, "app": name_, "kind": kind, "reason": bad.map(|b| b["reason"].clone()), "message": bad.map(|b| b["message"].clone()), "ready": have, "want": want }))
+            alerts.push(json!({ "code": "app", "level": state, "ns": ns, "app": name_, "kind": kind, "reason": bad.map(|b| b["reason"].clone()).or(refused.as_ref().map(|_| "ReplicaFailure".into())), "message": bad.map(|b| b["message"].clone()).or(refused.map(Into::into)), "ready": have, "want": want }))
         }
         for d in &disks {
             if let Some(p) = percent(&d["used"], &d["size"], 85.0) { alerts.push(json!({ "code": "disk", "level": if p > 95.0 { "down" } else { "warn" }, "ns": ns, "app": name_, "kind": kind, "disk": d["name"], "percent": p })) }
@@ -362,6 +380,9 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
             "services": svc.map(|s| vec![service_json(s)]).unwrap_or_default(), "doors": [door_json(d, broken)], "disks": [], "config": [], "missing": d.service,
         }));
     }
+
+    let idle: BTreeSet<&str> = doors.iter().filter(|d| d.idle).map(|d| d.host.as_str()).collect();
+    if !idle.is_empty() { alerts.push(json!({ "code": "no-controller", "level": "warn", "count": idle.len() })) }
 
     let nodes: Vec<Value> = all(raw, "nodes").map(|n| node_json(n, raw, usage, &mut alerts)).collect();
     let provider = all(raw, "nodes").find_map(|n| str_at(n, "/spec/providerID").split_once("://")).map(|p| match p.0 { "gce" => "gcp", "hcloud" => "hetzner", "kind" => "docker", p => p }.to_string());
@@ -465,10 +486,31 @@ mod tests {
     }
 
     #[test]
+    fn one_more_copy_is_no_problem() {
+        let pod = json!({ "metadata": owned_pod("web-1-a"), "spec": { "containers": [{ "name": "c" }] }, "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] } });
+        let raw = |status: Value| HashMap::from([
+            ("deployments", json!({ "items": [{ "metadata": { "name": "web", "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z" }, "spec": { "replicas": 2, "template": {} }, "status": status }] })),
+            ("pods", json!({ "items": [pod.clone()] })), ("classes", json!({ "items": [] })),
+            ("ingresses", json!({ "items": [{ "metadata": { "name": "i", "namespace": "shop" }, "spec": { "rules": [{ "host": "a.test" }], "defaultBackend": { "service": { "name": "x" } } } }] })),
+        ]);
+        let m = shape(&raw(json!({ "readyReplicas": 1 })), &Value::Null);
+        assert_eq!(m["lines"].as_array().unwrap().iter().find(|l| l["name"] == "web").unwrap()["state"], "starting");
+        assert!(arr(&m, "/alerts").any(|a| a["code"] == "no-controller"));
+        let m = shape(&raw(json!({ "readyReplicas": 1, "conditions": [{ "type": "ReplicaFailure", "status": "True", "message": "over quota" }] })), &Value::Null);
+        assert!(arr(&m, "/alerts").any(|a| a["reason"] == "ReplicaFailure" && a["message"] == "over quota"));
+    }
+    fn owned_pod(name: &str) -> Value { json!({ "name": name, "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z", "ownerReferences": [{ "controller": true, "kind": "Deployment", "name": "web" }] }) }
+
+    #[test]
     fn a_pod_that_ends_without_an_error_is_not_running() {
         let pod = |policy: &str, state: Value| json!({ "spec": { "restartPolicy": policy }, "status": { "phase": "Running", "containerStatuses": [{ "state": state, "lastState": { "terminated": { "reason": "Completed", "exitCode": 0 } } }] } });
         let why = |p: &Value| trouble(p).map(|t| t.0).unwrap_or_default();
         assert_eq!(why(&pod("Always", json!({ "terminated": { "reason": "Completed", "exitCode": 0 } }))), "Completed");
+        let mut init = pod("Always", json!({ "running": {} }));
+        init["status"]["initContainerStatuses"] = json!([{ "state": { "terminated": { "reason": "Completed", "exitCode": 0 } } }]);
+        init["status"]["containerStatuses"][0]["name"] = "web".into();
+        init["metadata"]["creationTimestamp"] = "2026-01-01T00:00:00Z".into();
+        assert_eq!(trouble(&init), Some(("NotReady".into(), "web".into())), "what prepares the pod may end");
         assert_eq!(why(&pod("Always", json!({ "waiting": { "reason": "CrashLoopBackOff" } }))), "Completed");
         assert_ne!(why(&pod("Never", json!({ "terminated": { "reason": "Completed", "exitCode": 0 } }))), "Completed");
     }

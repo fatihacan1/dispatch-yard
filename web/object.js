@@ -1,5 +1,5 @@
 // One object of any kind: what it says about itself, its logs, a shell, its events, its text; and making new ones.
-import { html, useState, useEffect, useRef, api, query, link, usePoll, API, Icon, Command, Wait, Note, reason, ago, kubectl } from '/lib.js'
+import { html, useState, useEffect, useRef, api, query, link, usePoll, API, Icon, Command, Wait, Note, reason, why, ago, kubectl } from '/lib.js'
 import { Tabs, Yaml, Logs, Shell, Ask, Events, Keys, Containers, Load, Facts } from '/detail.js'
 import { Editor, Diff } from '/editor.js'
 
@@ -26,7 +26,7 @@ function Overview({ c, m, o, at, kind, setAsk }) {
   const go = (k, ns, name) => { const to = page(c, k, ns, name); return to ? html`<a href=${to}>${name}</a>` : name }
   const template = is('Pod') ? spec : spec.template?.spec || spec.jobTemplate?.spec?.template?.spec
   const facts = [
-    is('Pod') && ['Status', pod?.reason ? html`<span class="bad">${reason(pod.reason)}</span>` : meta.deletionTimestamp ? 'Ending' : s.phase],
+    is('Pod') && ['Status', pod?.reason ? html`<span class="bad">${why(pod.reason)}${pod.message && !/back-off/i.test(pod.message) ? `: ${pod.message}` : ''}</span>` : meta.deletionTimestamp ? 'Ending' : s.phase],
     ['Created', meta.creationTimestamp && `${ago(meta.creationTimestamp)} ago`],
     owner && ['Made by', html`${owner.kind} ${go(owner.kind, at.ns, owner.name)}`],
     spec.nodeName && ['Machine', go('Node', '', spec.nodeName)], s.podIP && ['Address', s.podIP], s.qosClass && ['Memory class', s.qosClass],
@@ -71,7 +71,7 @@ export function ObjectPage({ c, m, kind, ns, name, view, refresh }) {
   if (!o) return html`${up}<${Wait}>Reading ${name}<//>`
   const isPod = kind.kind === 'Pod', app = m.lines.find((l) => l.ns === ns && (isPod ? l.pods.some((p) => p.name === name) : l.kind === kind.kind && l.name === name))
   const states = [...(o.status?.initContainerStatuses || []), ...(o.status?.containerStatuses || [])]
-  const pod = isPod && { name, phase: o.status?.phase, restarts: states.reduce((a, s) => a + s.restartCount, 0), containers: [...o.spec.containers, ...(o.spec.initContainers || [])].map((x) => x.name) }
+  const pod = isPod && { name, phase: o.status?.phase, restarts: states.reduce((a, s) => a + s.restartCount, 0), containers: o.spec.containers.map((x) => x.name), init: (o.spec.initContainers || []).map((x) => x.name) }
   const tabs = [['', 'Overview'], ...(isPod ? [['logs', 'Logs'], ['shell', 'Shell']] : []), ['events', 'Events'], ['yaml', 'YAML']], on = tabs.some(([k]) => k === view) ? view : ''
   const after = () => Promise.all([again(), refresh()])
   return html`${up}<div class="objhead"><h2 class="objname">${name}<small>${kind.kind}${at.ns ? ` in ${at.ns}` : ''}</small></h2>
@@ -172,9 +172,9 @@ metadata:
 }
 const WHAT = { new: 'New', change: 'Changes', same: 'Stays as it is', later: 'Can be checked only when the rest exists', error: 'Refused' }
 /** New objects, like "kubectl apply": the cluster checks first, then everything is shown, then it happens. */
-export function New({ c, m, refresh }) {
+export function New({ c, m, start, refresh }) {
   const spaces = [...new Set(['default', ...m.lines.map((l) => l.ns)])].sort(), file = useRef()
-  const [text, edit] = useState(START['App with a service']), [ns, pick] = useState('default'), [plan, set] = useState(null), [busy, work] = useState(false), [say, tell] = useState(''), [done, finish] = useState(false)
+  const [text, edit] = useState(START['App with a service']), [ns, pick] = useState(start || 'default'), [plan, set] = useState(null), [busy, work] = useState(false), [say, tell] = useState(''), [done, finish] = useState(false)
   const send = async (dry) => { work(true); tell(''); try { const r = await api(`/c/${c.id}/apply`, 'POST', { yaml: text, ns, dry }); set(r.objects); finish(!dry); if (!dry) await refresh() } catch (e) { tell(e.message); set(null) } work(false) }
   const unlock = async () => { try { await api(`/clusters/${c.id}`, 'PATCH', { unlocked: true }); await refresh() } catch (e) { tell(e.message) } }
   const again = () => { set(null); finish(false); tell('') }, type = (t) => { edit(t); again() }, wrong = plan?.some((o) => o.what === 'error')

@@ -82,7 +82,7 @@ main { padding: 8px 40px 80px; max-width: 1680px }
 .track.cut { right: 45%; border-radius: 0 4px 4px 0 } .off .track { opacity: .4 }
 @keyframes lay { from { transform: scaleX(0) } }
 .ring { position: absolute; left: 0; top: 2px; min-width: 19px; height: 19px; border-radius: 10px; background: var(--ground); border: 4px solid var(--ink); display: inline-flex; align-items: center; z-index: 1 }
-.ring.bad { border: 0; background: var(--bad); color: var(--ground); justify-content: center } .ring.off { border-color: var(--mute) } .ring.wide { gap: 5px; padding: 0 3px } .ring.wide i { width: 5px; height: 5px; border-radius: 3px; background: var(--ink) } .ring.wide i.out { background: var(--bad) }
+.ring.bad { border: 0; background: var(--bad); color: var(--ground); justify-content: center } .ring.off { border-color: var(--mute) } .ring.wide { gap: 5px; padding: 0 3px } .ring.wide i { width: 5px; height: 5px; border-radius: 3px; background: var(--ink) } .ring.wide i.gone { background: var(--bad) }
 .label { padding-right: 20px; line-height: 1.3 } .label b, .label a { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600 } .label small { display: block; margin-top: 2px } .label.bad small { color: var(--bad) } .label.warn small { color: var(--warn) }
 
 /* the branch to this computer */
@@ -93,6 +93,8 @@ main { padding: 8px 40px 80px; max-width: 1680px }
 @keyframes draw { from { stroke-dashoffset: 1 } }
 .local { min-width: 0; line-height: 1.25 } .local a, .local b { font-weight: 600; display: block } .local small { display: block } .way.on > :not(.bend) { animation: arrive .25s ease-out .32s both } @keyframes arrive { from { opacity: 0; transform: translateX(-8px) } }
 .line.branched .service .label { padding-left: 24px }
+
+.port { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--mute); margin-top: 8px } .port input { width: 96px; height: 32px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 6px; background: var(--ground); color: var(--ink) }
 
 /* one app */
 .detail { position: fixed; z-index: 10; inset: 0 0 0 auto; width: min(620px, 100vw); background: var(--ground); border-left: 1px solid var(--edge); box-shadow: -16px 0 48px rgb(0 0 0 / .14); display: flex; flex-direction: column; animation: slide .28s var(--out) both } /* motion-source: R26 */

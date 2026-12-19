@@ -52,6 +52,8 @@ pub struct Cluster {
     load: Mutex<VecDeque<Sample>>,
     /// The SSH password, if the server wants one. Only in memory.
     password: Mutex<String>,
+    /// The last change. An unlocked cluster that nobody changes for an hour counts as locked again.
+    used: Mutex<Instant>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -59,7 +61,7 @@ impl Drop for Cluster { fn drop(&mut self) { if let Some(t) = self.task.lock().u
 
 impl Cluster {
     fn start(def: Def) -> Arc<Self> {
-        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), cache: Default::default(), forwards: Default::default(), load: Default::default(), password: Default::default(), task: Default::default() });
+        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), cache: Default::default(), forwards: Default::default(), load: Default::default(), password: Default::default(), used: Mutex::new(Instant::now()), task: Default::default() });
         let weak = Arc::downgrade(&c);
         *c.task.lock().unwrap() = Some(tokio::spawn(async move {
             let mut wait = 2;
@@ -109,9 +111,12 @@ impl Cluster {
     }
     /// A client for a change: refused while the cluster is locked.
     pub fn writer(&self) -> Result<Client> {
-        if !self.def.read().unwrap().unlocked { bail!("This cluster is locked. Unlock it first to change something.") }
+        if !self.unlocked() { bail!("This cluster is locked. Unlock it first to change something.") }
+        self.touch();
         self.client()
     }
+    pub fn touch(&self) { *self.used.lock().unwrap() = Instant::now() }
+    fn unlocked(&self) -> bool { self.def.read().unwrap().unlocked && self.used.lock().unwrap().elapsed() < Duration::from_secs(3600) }
     /// After a change: the next look at the map asks the cluster again.
     pub fn forget(&self) { let mut c = self.cache.lock().unwrap(); c.remove("map"); c.remove("counts"); }
     async fn measure(&self) {
@@ -137,7 +142,7 @@ impl Cluster {
         let (d, l) = (self.def(), self.link.read().unwrap());
         let forwards: Vec<Value> = self.forwards.lock().unwrap().values().map(|f| f.json()).collect();
         json!({ "id": d.id, "name": d.name, "group": d.group, "icon": crate::servers::picture(&d.server), "via": if d.ssh.is_empty() { "kubeconfig" } else { "ssh" }, "host": d.ssh.rsplit('@').next().unwrap_or(""), "context": d.context,
-            "unlocked": d.unlocked, "phase": l.phase, "error": l.error, "version": l.version, "provider": provider(&l.version, &d), "forwards": forwards })
+            "unlocked": self.unlocked(), "phase": l.phase, "error": l.error, "version": l.version, "provider": provider(&l.version, &d), "forwards": forwards })
     }
 }
 

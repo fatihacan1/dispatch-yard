@@ -1,12 +1,12 @@
 // The map: every app is a line, every Kubernetes object on its way is a station.
-import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, STATE, bytes, count, ago } from '/lib.js'
+import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, why, STATE, bytes, count, ago } from '/lib.js'
 import { page } from '/object.js'
 
 /** The stations of one app, in the order a visitor passes them. */
 export function stations(l, forwards = []) {
   const out = []
   const open = l.services.flatMap((s) => s.public.length && s.type === 'LoadBalancer' ? s.ports.map((p) => ({ ip: s.public[0], port: p.port })) : [])
-  if (l.doors.length || open.length) out.push({ kind: 'address', bad: l.doors.find((d) => d.broken === 'port') && l.state !== 'dead' ? 'Asks for a port the service does not have' : '', doors: l.doors, open })
+  if (l.doors.length || open.length) out.push({ kind: 'address', bad: l.doors.find((d) => d.broken === 'port') && l.state !== 'dead' ? 'Asks for a port the service does not have' : '', idle: l.doors.length > 0 && l.doors.every((d) => d.idle), doors: l.doors, open })
   if (l.state === 'dead') {
     const gone = l.doors[0].broken === 'service'
     out.push({ kind: 'service', bad: gone ? 'Does not exist' : '', services: gone ? [{ name: l.missing, ports: [] }] : l.services })
@@ -15,7 +15,7 @@ export function stations(l, forwards = []) {
   }
   if (l.services.length) out.push({ kind: 'service', services: l.services, forwards: forwards.filter((f) => f.ns === l.ns && l.services.some((s) => s.name === f.service)) })
   const sick = l.pods.find((p) => p.reason)
-  out.push({ kind: 'pods', pods: l.pods, bad: l.state === 'down' ? reason(sick?.reason) : '', warn: l.state === 'warn' ? reason(sick?.reason) : '' })
+  out.push({ kind: 'pods', pods: l.pods, bad: l.state === 'down' ? reason(sick?.reason) : '', warn: l.state !== 'warn' ? '' : !sick ? 'Fewer copies than wanted' : l.ready >= l.want ? 'New one fails' : reason(sick.reason), code: sick?.reason })
   if (l.disks.length) out.push({ kind: 'disk', disks: l.disks, bad: l.disks.some((d) => d.status === 'Missing') ? 'This disk does not exist' : '' })
   return out
 }
@@ -28,7 +28,7 @@ const desk = matchMedia('(min-width: 1081px)')
 const stop = (e) => e.stopPropagation()
 
 export function Ring({ s, l }) {
-  if (s.kind === 'pods' && s.pods.length > 1 && !s.bad) return html`<span class="ring wide">${s.pods.slice(0, 6).map((p) => html`<i class=${p.ready ? '' : 'out'}></i>`)}</span>`
+  if (s.kind === 'pods' && s.pods.length > 1 && !s.bad) return html`<span class="ring wide">${s.pods.slice(0, 6).map((p) => html`<i class=${p.ready ? '' : 'gone'}></i>`)}</span>`
   return html`<span class=${'ring' + (s.bad ? ' bad' : '') + (l.state === 'off' ? ' off' : '')}>${s.bad && html`<${Icon} name="close" size="14" />`}</span>`
 }
 
@@ -38,7 +38,7 @@ function Label({ s, l }) {
     const d = s.doors[0]
     const more = s.doors.length + s.open.length - 1
     return html`${d?.host ? html`<a href=${url(d)} target="_blank" rel="noreferrer" onClick=${stop}>${d.host}</a>` : html`<b>${d ? 'Every address' : `${s.open[0].ip}:${s.open[0].port}`}</b>`}
-      <small class=${s.bad || more > 0 || !d?.tls ? '' : 'plain'}>${s.bad || (more > 0 ? `and ${more} more` : d ? (d.tls ? 'Encrypted' : 'Not encrypted') : 'Public port')}</small>`
+      <small class=${s.bad || s.idle || more > 0 || !d?.tls ? '' : 'plain'}>${s.bad || (s.idle ? 'Nobody serves it' : more > 0 ? `and ${more} more` : d ? (d.tls ? 'Encrypted' : 'Not encrypted') : 'Public port')}</small>`
   }
   if (s.kind === 'service') return html`<b>${s.services[0].name}</b><small>${s.bad || (s.services.length > 1 ? `and ${s.services.length - 1} more` : s.services[0].ports.length ? ':' + s.services[0].ports.map((p) => p.port).slice(0, 3).join(', ') : 'No port')}</small>`
   if (s.kind === 'pods') return html`<b>${l.state === 'dead' ? 'Nothing' : l.state === 'off' ? 'Switched off' : `${l.ready} of ${l.want} ready`}</b><small class=${!s.bad && !s.warn && l.state !== 'starting' ? 'plain' : ''}>${s.bad || s.warn || (l.state === 'starting' ? 'Starting' : l.mem ? bytes(l.mem) + ' memory' : '')}</small>`
@@ -49,12 +49,12 @@ function Label({ s, l }) {
 /** The one move only this tool has: the line grows a branch to your own computer. */
 export function Branch({ c, l, refresh, compact }) {
   const [busy, set] = useState('')
-  const [error, fail] = useState('')
+  const [error, fail] = useState(''), [local, set2] = useState('')
   const ports = l.services.flatMap((s) => s.ports.filter((p) => p.protocol !== 'UDP').map((p) => ({ service: s.name, port: p.port, name: p.name })))
   const on = (p) => c.forwards.find((f) => f.ns === l.ns && f.service === p.service && f.port === p.port)
   const flip = async (p) => {
     set(p.service + p.port); fail('')
-    try { const f = on(p); await (f ? api(`/c/${c.id}/open/${f.local}`, 'DELETE') : api(`/c/${c.id}/open`, 'POST', { ns: l.ns, service: p.service, port: p.port })); await refresh() }
+    try { const f = on(p); await (f ? api(`/c/${c.id}/open/${f.local}`, 'DELETE') : api(`/c/${c.id}/open`, 'POST', { ns: l.ns, service: p.service, port: p.port, ...(local && { local: +local }) })); await refresh() }
     catch (e) { fail(e.message) }
     set('')
   }
@@ -68,6 +68,7 @@ export function Branch({ c, l, refresh, compact }) {
           <${Copy} text=${`localhost:${f.local}`} label="Copy the address" /><button class="text" disabled=${!!busy} onClick=${() => flip(p)}>Close</button>`
         : html`<button class="open" disabled=${!!busy} onClick=${() => flip(p)}>${busy === p.service + p.port ? 'Opening' : compact ? 'Open here' : `Open ${p.port} here`}</button><button class="mini fwd" disabled=${!!busy} onClick=${() => flip(p)} aria-label=${`Open ${p.service} on this computer`} title="Open on this computer (kubectl port-forward)"><${Icon} name="forward" size="16" /></button>`}
       </div>` })}
+    ${!compact && ports.some((p) => !on(p)) && html`<label class="port">on localhost: <input type="number" min="1" max="65535" placeholder="any port" value=${local} onInput=${(e) => set2(e.target.value)} aria-label="Port on this computer" /></label>`}
     ${error && html`<p class="why" role="alert">${error}</p>`}
   </div>`
 }
@@ -86,8 +87,8 @@ function App({ c, l, refresh, n }) {
       const run = s && k !== last
       const next = run && st[st.indexOf(s) + 1]
       return html`<div class=${'stop ' + k} key=${k} style=${{ '--i': order.indexOf(k) }}>${s && html`
-        ${run && html`<i class=${'track' + (next.bad ? ' cut' : '')}></i>`}<${Ring} s=${s} l=${l} />
-        <div class=${'label' + (s.bad ? ' bad' : s.warn ? ' warn' : '')}><span class="sr">${word}: </span><${Label} s=${s} l=${l} /></div>
+        ${run && html`<i class=${'track' + (next.bad || s.idle ? ' cut' : '')}></i>`}<${Ring} s=${s} l=${l} />
+        <div class=${'label' + (s.bad ? ' bad' : s.warn || s.idle ? ' warn' : '')} title=${s.code ? (s.warn && l.ready >= l.want ? 'The old version still serves. The new one: ' : '') + why(s.code) : s.idle ? 'This cluster has no ingress controller' : null}><span class="sr">${word}: </span><${Label} s=${s} l=${l} /></div>
         ${k === 'service' && !s.bad && l.state !== 'dead' && html`<${Branch} c=${c} l=${l} refresh=${refresh} compact />`}`}</div>`
     })}
     <span class="use">${l.mem ? html`<b>${cores(l.cpu)}</b><b>${bytes(l.mem)}</b>` : ''}</span>
@@ -100,7 +101,8 @@ function say(a) {
   switch (a.code) {
     case 'public-database': return [html`${app} can be reached from the internet on ${a.ip}:${a.port}`, a.reach === 'open' ? `This computer just got an answer there. ${a.what} should only be reachable inside the cluster; open it here when you need it.` : `${a.what} has a public door, but this computer got no answer. A firewall probably stops it.`]
     case 'dead-address': return [html`<b>${a.host || a.name}</b> leads nowhere`, a.broken === 'service' ? `It points at the service ${a.service}, which does not exist.` : `The service ${a.service} has no app behind it.`]
-    case 'app': return [html`${app} ${a.level === 'down' ? 'is down' : 'has a problem'}`, reason(a.reason) + (a.message && a.message.length < 140 && !/back-off/.test(a.message) ? ': ' + a.message : '')]
+    case 'app': return [html`${app} ${a.level === 'down' ? 'is down' : 'has a problem'}`, (a.level !== 'down' && a.ready >= a.want ? 'The old version still serves. The new one: ' : '') + (a.reason ? why(a.reason) : 'Fewer copies run than wanted') + (a.message && a.message.length < 140 && !/back-off/.test(a.message) ? ': ' + a.message : '')]
+    case 'no-controller': return [`Nobody serves ${count(a.count, 'web address', 'web addresses')}`, 'This cluster has no ingress controller, for example Traefik or NGINX. Without one an Ingress does nothing.']
     case 'disk': return [html`The disk of ${app} is ${a.percent}% full`, a.disk]
     case 'job': return [html`The job <b>${a.name}</b> failed the last time`, a.ns]
     case 'node-down': return [html`The machine <b>${a.node}</b> does not answer`, 'Its apps move to other machines if there are any.']
@@ -109,7 +111,7 @@ function say(a) {
     default: return [html`The memory of <b>${a.node}</b> is ${a.percent}% used`, 'A new app may not fit.']
   }
 }
-const where = (c, a) => a.code === 'job' ? link(c.id, 'jobs') : a.node ? link(c.id, 'machines') : a.code === 'dead-address' ? '' : link(c.id, 'map', `${a.ns}/${a.kind}/${a.app}`)
+const where = (c, a) => a.code === 'job' ? link(c.id, 'jobs') : a.node ? link(c.id, 'machines') : a.code === 'dead-address' || a.code === 'no-controller' ? '' : link(c.id, 'map', `${a.ns}/${a.kind}/${a.app}`)
 
 function Problems({ c, list, events }) {
   const [all, set] = useState(false), [more, show] = useState(false)
@@ -125,7 +127,7 @@ function Problems({ c, list, events }) {
 /** The whole cluster in five figures. */
 function Pulse({ c, m, own }) {
   const sum = (k) => m.nodes.some((n) => n[k] != null) ? m.nodes.reduce((a, n) => a + (n[k] || 0), 0) : null
-  const want = own.filter((l) => !['off', 'dead'].includes(l.state)), well = want.filter((l) => l.state === 'ok').length
+  const want = own.filter((l) => !['off', 'dead'].includes(l.state)), well = want.filter((l) => l.state === 'ok' || l.state === 'starting' && l.ready).length
   const up = m.nodes.filter((n) => n.ready).length, pods = own.reduce((a, l) => a + l.ready, 0), asked = own.reduce((a, l) => a + l.want, 0)
   const share = (a, b) => a == null || !b ? null : a / b
   const cpu = share(sum('cpu'), sum('cpuTotal')), mem = share(sum('mem'), sum('memTotal'))
@@ -144,7 +146,7 @@ export function MapView({ c, m, refresh }) {
   useEffect(() => { const f = () => fit(desk.matches); desk.addEventListener('change', f); return () => desk.removeEventListener('change', f) }, [])
   const [find, set] = useState('')
   const [system, show] = useState(false)
-  const hit = (l) => !find || [l.name, l.ns, l.kind, ...l.images, ...l.doors.map((d) => d.host), ...l.services.map((s) => s.name)].join(' ').toLowerCase().includes(find.toLowerCase())
+  const hit = (l) => !find || [l.name, l.ns, l.kind, ...l.images, ...l.doors.map((d) => d.host), ...l.services.map((s) => s.name), ...l.pods.map((p) => p.reason ? why(p.reason) : '')].join(' ').toLowerCase().includes(find.toLowerCase())
   const own = m.lines.filter((l) => !l.system), theirs = m.lines.filter((l) => l.system)
   const all = system || ns && !own.some((l) => l.ns === ns) ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort(), every = [...new Set(m.lines.map((l) => l.ns))].sort()
   const list = all.filter((l) => hit(l) && (!ns || l.ns === ns))
@@ -154,9 +156,9 @@ export function MapView({ c, m, refresh }) {
     ${m.alerts.length + m.events.length > 0 && html`<${Problems} c=${c} list=${m.alerts} events=${m.events} />`}
     <div class="bar"><h2>${count(own.filter((l) => l.state !== 'dead').length, 'app')}${own.some((l) => l.state === 'dead') && html`<small>and ${count(own.filter((l) => l.state === 'dead').length, 'address', 'addresses')} that ${own.filter((l) => l.state === 'dead').length === 1 ? 'leads' : 'lead'} nowhere</small>`}</h2>
       <select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${every.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>
-      <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address or image" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
+      <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address, image or error" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
       ${theirs.length > 0 && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System apps</span></label>`}
-      <a class="plainbtn" href=${link(c.id, 'new')}>New</a>
+      <a class="plainbtn" href=${link(c.id, 'new', ...(ns ? [ns] : []))}>New</a>
     </div>
     <div class="head" aria-hidden="true"><span><b>App</b></span>${COLUMNS.map(([k, w, term]) => html`<span key=${k}><b>${w}</b> ${term}</span>`)}<span class="use"><b>CPU</b><b>Memory</b></span></div>
     ${list.length ? groups.map(([s, ls]) => html`<section class="space" key=${s}>${s && html`<h3>${s}<span>${ls.length}</span></h3>`}<ul class="lines">${ls.map((l, n) => html`<${App} key=${l.id} c=${c} l=${l} n=${n} refresh=${refresh} />`)}</ul></section>`)

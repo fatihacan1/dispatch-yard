@@ -80,9 +80,11 @@ const REASON = {
   CrashLoopBackOff: 'Starts and crashes, again and again', Error: 'Stopped with an error', OOMKilled: 'Ran out of memory and was stopped',
   ImagePullBackOff: 'The image cannot be downloaded', ErrImagePull: 'The image cannot be downloaded', InvalidImageName: 'The image name is wrong',
   CreateContainerConfigError: 'A setting or secret it needs is missing', CreateContainerError: 'The container could not be made', RunContainerError: 'The container could not be started',
-  Unschedulable: 'No machine has room for it', NotReady: 'Runs, but says it is not ready', Evicted: 'Was removed because the machine was full', Failed: 'Failed', Completed: 'Ends by itself, though it should keep running',
+  Unschedulable: 'No machine has room for it', NotReady: 'Runs, but says it is not ready', Evicted: 'Was removed because the machine was full', Failed: 'Failed', Completed: 'Ends by itself, though it should keep running', ReplicaFailure: 'Kubernetes may not start more copies',
 }
 export const reason = (r) => REASON[r] || r || 'Not running'
+/** The same with the word of Kubernetes, for whoever looks it up. */
+export const why = (r) => REASON[r] && r !== 'Failed' ? `${REASON[r]} (${r})` : reason(r)
 export const STATE = { ok: 'Running', warn: 'Needs a look', down: 'Down', starting: 'Starting', off: 'Switched off', dead: 'Leads nowhere' }
 
 /** The kinds worth knowing, in one sentence each. The order is the order of the list. */

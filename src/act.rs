@@ -124,12 +124,12 @@ pub fn hide(o: &mut Value) {
     }
 }
 
-pub async fn apply(c: &Arc<Cluster>, r: &Ref, text: &str) -> Result<Value> {
+pub async fn apply(c: &Arc<Cluster>, r: &Ref, text: &str, dry: bool) -> Result<Value> {
     let cl = c.writer()?;
     if r.secret() { bail!("Secrets cannot be edited as text, because their values are hidden here.") }
     let o: Value = serde_yaml_ng::from_str(text).map_err(|e| anyhow!("This is not valid YAML: {e}"))?;
     if str_at(&o, "/metadata/name") != r.name || str_at(&o, "/metadata/namespace") != r.ns { bail!("The name and namespace of an object cannot be changed here.") }
-    send(&cl, "PUT", &r.path()?, "application/json", Some(&o)).await?;
+    send(&cl, "PUT", &format!("{}{}", r.path()?, if dry { "?dryRun=All" } else { "" }), "application/json", Some(&o)).await?;
     c.forget();
     Ok(json!({ "ok": true }))
 }
@@ -179,7 +179,7 @@ pub async fn history(c: &Arc<Cluster>, ns: &str, name: &str) -> Result<Value> {
         let images: Vec<Value> = arr(r, "/spec/template/spec/containers").map(|c| c["image"].clone()).collect();
         let mut t = r["spec"]["template"].clone();
         if let Some(l) = t["metadata"]["labels"].as_object_mut() { l.remove("pod-template-hash"); }
-        json!({ "revision": n, "created": r["metadata"]["creationTimestamp"], "running": r["status"]["replicas"], "images": images, "template": serde_yaml_ng::to_string(&t).unwrap_or_default() })
+        json!({ "revision": n, "created": r["metadata"]["creationTimestamp"], "running": r["status"]["replicas"], "ready": r["status"]["readyReplicas"], "images": images, "template": serde_yaml_ng::to_string(&t).unwrap_or_default() })
     }).collect())
 }
 fn revisions<'a>(l: &'a Value, deployment: &str) -> Vec<(u64, &'a Value)> {

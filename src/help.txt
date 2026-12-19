@@ -3,13 +3,13 @@ Base: http://127.0.0.1:3270  No token. Only this computer is answered.
 Every change (POST, PATCH, PUT, DELETE) needs the header "X-Yard: 1". Bodies are JSON.
 {"ok":false,"error":"..."} means it did not happen.
 
-A cluster is LOCKED until its owner unlocks it on the page. Agents: never unlock a cluster yourself, ask the user.
+A cluster is LOCKED until its owner unlocks it on the page, and again after an hour without a change. Agents: never unlock a cluster yourself, ask the user.
 
 LOOK
   GET  /api/summary                 every cluster: phase, app counts, problems (small, made for a phone)
   GET  /api/clusters                every cluster and the ports that are open to it
   GET  /api/c/<id>/map              apps with addresses, services, pods, disks; jobs, machines, warnings, alerts
-  GET  /api/c/<id>/logs?ns=&pods=a,b[&container=][&previous=true][&tail=300]     server-sent events; follows
+  GET  /api/c/<id>/logs?ns=&pods=a,b[&container=][&previous=true][&tail=300][&since=600]     server-sent events; follows
   GET  /api/c/<id>/kinds            every kind the cluster knows
   GET  /api/c/<id>/counts           how many objects of every kind
   GET  /api/c/<id>/table?group=&version=v1&plural=pods[&ns=]                     what "kubectl get" prints
@@ -29,6 +29,7 @@ CHANGE (the cluster must be unlocked)
   POST /api/c/<id>/act              {"verb":"restart|scale|undo|run|pause|resume|delete","kind":"Deployment","ns":"","name":"","replicas":2}
   PUT  /api/c/<id>/yaml?...         body: the whole object as YAML
   POST /api/c/<id>/apply            {"yaml":"...","ns":"shop","dry":true}    like "kubectl apply"; dry only asks what would happen (allowed while locked)
+  POST /api/c/<id>/debug            {"ns":"","name":"<pod>","key":"<container>"}    a container with a shell next to one that has none
   DELETE /api/c/<id>/object?...     the object, with what belongs to it
   PUT  /api/c/<id>/config           {"kind":"ConfigMap|Secret","ns":"","name":"","key":"","value":""}    without a value the key is removed
   POST /api/c/<id>/machine          {"name":"","verb":"cordon|uncordon|drain"}

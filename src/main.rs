@@ -109,6 +109,7 @@ struct Change { unlocked: Option<bool>, name: Option<String>, group: Option<Stri
 async fn change(State(r): App, Path(id): Id, Json(b): Json<Change>) -> Out {
     let key = b.ssh_key.as_deref().map(cluster::key_path).transpose()?;
     if let Some(p) = b.password { r.get(&id)?.use_password(p); return ok() }
+    if b.unlocked == Some(true) { r.get(&id)?.touch() }
     r.change(&id, |d| {
         if let Some(k) = key { d.ssh_key = k }
         if let Some(u) = b.unlocked { d.unlocked = u }
@@ -127,7 +128,10 @@ async fn kinds(State(r): App, Path(id): Id) -> Out { Ok(Json(act::kinds(&r.get(&
 async fn counts(State(r): App, Path(id): Id) -> Out { Ok(Json(act::counts(&r.get(&id)?).await?)) }
 async fn table(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::table(&r.get(&id)?, &q).await?)) }
 async fn yaml(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::yaml(&r.get(&id)?, &q).await?)) }
-async fn apply(State(r): App, Path(id): Id, Query(q): Query<Ref>, body: String) -> Out { Ok(Json(act::apply(&r.get(&id)?, &q, &body).await?)) }
+#[derive(Deserialize)]
+struct Dry { #[serde(default)] dry: bool }
+async fn apply(State(r): App, Path(id): Id, Query(q): Query<Ref>, Query(d): Query<Dry>, body: String) -> Out { Ok(Json(act::apply(&r.get(&id)?, &q, &body, d.dry).await?)) }
+async fn debug(State(r): App, Path(id): Id, Json(q): Json<Named>) -> Out { Ok(Json(object::debug(&r.get(&id)?, &q.ns, &q.name, &q.key).await?)) }
 async fn see(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(object::object(&r.get(&id)?, &q).await?)) }
 async fn erase(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(object::delete(&r.get(&id)?, &q).await?)) }
 async fn apply_all(State(r): App, Path(id): Id, Json(t): Json<object::Text>) -> Out { Ok(Json(object::apply(&r.get(&id)?, &t).await?)) }
@@ -162,7 +166,7 @@ async fn close(State(r): App, Path((id, p)): Path<(String, u16)>) -> Out {
 }
 
 #[derive(Deserialize)]
-struct Logs { ns: String, pods: String, #[serde(default)] container: String, #[serde(default)] previous: bool, tail: Option<u32> }
+struct Logs { ns: String, pods: String, #[serde(default)] container: String, #[serde(default)] previous: bool, tail: Option<u32>, since: Option<u32> }
 /// The logs of one or more pods as one stream; each line says which pod it came from.
 async fn logs(State(r): App, Path(id): Id, Query(q): Query<Logs>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Oops> {
     let client = r.get(&id)?.client()?;
@@ -170,6 +174,7 @@ async fn logs(State(r): App, Path(id): Id, Query(q): Query<Logs>) -> Result<Sse<
     let mut all = vec![];
     for pod in q.pods.split(',').filter(|p| !p.is_empty()).take(20) {
         let mut path = format!("/api/v1/namespaces/{}/pods/{}/log?timestamps=true&tailLines={}&follow={}&previous={}", k8s::safe(&q.ns)?, k8s::safe(pod)?, q.tail.unwrap_or(300).min(5000), !q.previous, q.previous);
+        if let Some(s) = q.since { path += &format!("&sinceSeconds={s}") }
         if !q.container.is_empty() { path += &format!("&container={}", k8s::safe(&q.container)?) }
         let pod = pod.to_string();
         all.push(match client.request_stream(http::Request::get(path).body(vec![])?).await {
@@ -200,6 +205,7 @@ fn cluster_routes() -> Router<Arc<Registry>> {
         .route("/events", get(events))
         .route("/load", get(load))
         .route("/machine", post(machine))
+        .route("/debug", post(debug))
         .route("/helm", get(helm))
         .route("/history", get(history))
         .route("/config", get(config).put(set_key))

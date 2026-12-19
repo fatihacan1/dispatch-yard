@@ -53,7 +53,7 @@ const lines = APPS.map(([ns, kind, name, image, want, ready, host, port, gb, ful
     return {
       name: kind === 'StatefulSet' ? `${name}-${i}` : kind === 'DaemonSet' ? `${name}-${hex(5)}` : `${name}-${set}-${hex(5)}`,
       phase: sick === 'ImagePullBackOff' && ill ? 'Pending' : 'Running', ready: !ill, restarts: ill && sick !== 'ImagePullBackOff' ? 14 + i : rnd() > .85 ? 1 : 0, lastRestart: '',
-      reason: ill ? sick : null, message: ill ? SAYS[sick] : null, node: NODES[turn++ % 6][0], created: back(60 + rnd() * 9000), containers: [name],
+      reason: ill ? sick : null, message: ill ? SAYS[sick] : null, node: NODES[turn++ % 6][0], created: back(60 + rnd() * 9000), containers: [name], init: [],
       cpu: ill ? null : .02 + rnd() * mem / 4000, mem: m, memLimit: ill ? null : mem * MB * 1.8,
     }
   })
@@ -63,7 +63,7 @@ const lines = APPS.map(([ns, kind, name, image, want, ready, host, port, gb, ful
     id: `${ns}/${kind}/${name}`, ns, kind, name, system: ['kube-system', 'cert-manager'].includes(ns), state: !want ? 'off' : !ready ? 'down' : ready < want ? 'warn' : 'ok', ready, want,
     created: back(born), images: [image], cpu: sum('cpu'), mem: sum('mem'), pods,
     services: port ? [{ name, type: 'ClusterIP', ip: `172.20.${40 + turn}.${10 + want}`, public: [], ports: [{ name: 'main', port, target: port, node: null, protocol: 'TCP' }] }] : [],
-    doors: host ? [{ via: 'Ingress', name, host, path: '/', tls: name !== 'old-wiki', service: name, port, broken: '' }] : [],
+    doors: host ? [{ via: 'Ingress', name, host, path: '/', tls: name !== 'old-wiki', cert: true, idle: false, service: name, port, broken: '' }] : [],
     disks: gb ? Array.from({ length: own ? want : 1 }, (_, i) => ({ name: own ? `data-${name}-${i}` : `${name}-data`, status: 'Bound', size: gb * GB, used: gb * GB * (i ? full * .8 : full), class: 'gp3', mode: 'ReadWriteOnce' })) : [],
     config: [{ kind: 'ConfigMap', name: `${name}-settings` }, ...(own || host ? [{ kind: 'Secret', name: `${name}-login` }] : [])], scaler: SCALE[`${ns}/${name}`] || null,
   }
@@ -208,7 +208,7 @@ export function answer(path, method, body) {
   if (what === 'object') return thing(q.plural, q.ns, q.name)
   if (what === 'events') return said(q.names.split(','))
   if (what === 'load') return usage(q.names.split(','))
-  if (what === 'history') { const l = lines.find((l) => l.ns === q.ns && l.name === q.name); return [3, 2, 1].map((i) => { const t = structuredClone(thing('deployments', l.ns, l.name).spec.template); if (i < 3) t.spec.containers[0].resources.limits.memory = i === 2 ? '384Mi' : '256Mi'; if (i < 2) delete t.spec.containers[0].livenessProbe; return { revision: 39 + i, images: l.images, created: back(4000 * (4 - i)), template: yaml(t) } }) }
+  if (what === 'history') { const l = lines.find((l) => l.ns === q.ns && l.name === q.name); return [3, 2, 1].map((i) => { const t = structuredClone(thing('deployments', l.ns, l.name).spec.template); if (i < 3) t.spec.containers[0].resources.limits.memory = i === 2 ? '384Mi' : '256Mi'; if (i < 2) delete t.spec.containers[0].livenessProbe; return { revision: 39 + i, ready: i === 3 ? l.ready : 0, images: l.images, created: back(4000 * (4 - i)), template: yaml(t) } }) }
   if (what === 'config') return { keys: q.kind === 'Secret' ? [{ key: 'PASSWORD', size: 12 }, { key: 'USERNAME', size: 12 }] : [{ key: 'LOG_LEVEL', value: 'info' }, { key: 'REGION', value: 'eu-central-1' }, { key: 'FEATURE_FLAGS', value: 'new-checkout,fast-search' }] }
   if (what === 'yaml') return { editable: q.plural !== 'secrets', yaml: yaml(thing(q.plural, q.ns, q.name)) }
   throw new Error('The example does not have this.')

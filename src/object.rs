@@ -83,6 +83,25 @@ pub async fn node(c: &Arc<Cluster>, name: &str, verb: &str) -> Result<Value> {
     Ok(json!({ "ok": true, "moved": moved, "held": held }))
 }
 
+/// Puts a container with a shell and the usual tools next to a container that has none, like "kubectl debug". It sees the same processes.
+pub async fn debug(c: &Arc<Cluster>, ns: &str, pod: &str, beside: &str) -> Result<Value> {
+    let cl = c.writer()?;
+    let path = format!("/api/v1/namespaces/{}/pods/{}", safe(ns)?, safe(pod)?);
+    let have = |p: &Value| arr(p, "/status/ephemeralContainerStatuses").filter(|s| s.pointer("/state/running").is_some()).map(|s| str_at(s, "/name").to_string()).find(|n| n.starts_with("yard-debug"));
+    let p = get(&cl, &path).await?;
+    if let Some(n) = have(&p) { return Ok(json!({ "container": n })) }
+    let name = format!("yard-debug-{}", arr(&p, "/spec/ephemeralContainers").count() + 1);
+    let b = json!({ "spec": { "ephemeralContainers": [{ "name": name, "image": "busybox:1.37", "command": ["sleep", "14400"], "targetContainerName": safe(beside)? }] } });
+    send(&cl, "PATCH", &format!("{path}/ephemeralcontainers"), "application/strategic-merge-patch+json", Some(&b)).await?;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let p = get(&cl, &path).await?;
+        if have(&p).is_some() { return Ok(json!({ "container": name })) }
+        if let Some(w) = arr(&p, "/status/ephemeralContainerStatuses").find(|s| s["name"] == name).map(|s| str_at(s, "/state/waiting/reason")).filter(|w| w.contains("Err") || w.contains("BackOff")) { bail!("The helper did not start: {w}") }
+    }
+    bail!("The helper did not start within 20 seconds.")
+}
+
 #[derive(Deserialize)]
 pub struct Text {
     yaml: String,

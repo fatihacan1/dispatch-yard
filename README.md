@@ -18,11 +18,11 @@ broken, the row is cut exactly there, and one plain sentence says why.
   API are understood.
 - **What needs a look.** Crashing apps, images that cannot be downloaded, addresses that lead nowhere, full disks, failed jobs,
   machines under pressure, and databases that have a public port.
-- **Open here.** One press brings a service to `localhost`, like `kubectl port-forward`, and it finds the next pod by itself when the
+- **Open here.** One press brings a service to `localhost`, like `kubectl port-forward`, on a port you may choose, and it finds the next pod by itself when the
   old one is gone.
 - **The command behind every button.** Restart, number of copies, going back to an earlier version, replacing a pod: you see what will
   happen and the `kubectl` command for it before you say yes.
-- **Logs** of all copies in one place, also from before a crash. **A shell** inside a pod. **Settings** from ConfigMaps and Secrets, changed
+- **Logs** of all copies in one place, also from before a crash. **A shell** inside a pod, with a helper container when the pod has none. **Settings** from ConfigMaps and Secrets, changed
   key by key. What Kubernetes said about an app, what each version changed, its limits and health checks, and its load of the last hours.
 - **YAML in a real editor**: colours, folding, search, completion, mistakes marked while you type, and the changed lines before you save.
 - **Make and delete.** *New* takes YAML like `kubectl apply`. The cluster checks it first and the page shows what would change. Any object can be
@@ -69,7 +69,7 @@ only be set in the file: `sshOpts` (extra arguments for `ssh`) and `kubeconfigCo
 
 ## Security
 
-- **Locked at first.** A cluster is only for looking until you unlock it. The server refuses changes and shells before that, not only
+- **Locked at first.** A cluster is only for looking until you unlock it, and locks again after an hour without a change. The server refuses changes and shells before that, not only
   the page.
 - **Only this computer.** It listens on `127.0.0.1` and refuses other websites (Origin), borrowed domains (Host) and changes without its
   own header.
