@@ -132,8 +132,8 @@ function Pulse({ c, m, own }) {
     ${cell('Apps running', well, ` of ${want.length}`, share(well, want.length), link(c.id, 'map'), well < want.length)}
     ${cell('Pods ready', pods, ` of ${asked}`, share(pods, asked), link(c.id, 'all', 'pods'), pods < asked)}
     ${cell('Machines', up, ` of ${m.nodes.length}`, share(up, m.nodes.length), link(c.id, 'machines'), up < m.nodes.length)}
-    ${cell('Processor', cpu == null ? 'Unknown' : Math.round(cpu * 100) + '%', cpu == null ? '' : ` of ${sum('cpuTotal')} cores`, cpu, link(c.id, 'machines'), cpu > .9)}
-    ${cell('Memory', mem == null ? 'Unknown' : Math.round(mem * 100) + '%', mem == null ? '' : ` of ${bytes(sum('memTotal'))}`, mem, link(c.id, 'machines'), mem > .9)}
+    ${cell('Processor', cpu == null ? '–' : Math.round(cpu * 100) + '%', cpu == null ? ' needs metrics-server' : ` of ${sum('cpuTotal')} cores`, cpu, link(c.id, 'machines'), cpu > .9)}
+    ${cell('Memory', mem == null ? '–' : Math.round(mem * 100) + '%', mem == null ? ' needs metrics-server' : ` of ${bytes(sum('memTotal'))}`, mem, link(c.id, 'machines'), mem > .9)}
   </section>`
 }
 
@@ -150,7 +150,7 @@ export function MapView({ c, m, refresh }) {
   return html`
     <${Pulse} c=${c} m=${m} own=${own} />
     ${m.alerts.length > 0 && html`<${Problems} c=${c} list=${m.alerts} />`}
-    <div class="bar"><h2>${count(own.length, 'app')}</h2>
+    <div class="bar"><h2>${count(own.filter((l) => l.state !== 'dead').length, 'app')}${own.some((l) => l.state === 'dead') && html`<small>and ${count(own.filter((l) => l.state === 'dead').length, 'address', 'addresses')} that ${own.filter((l) => l.state === 'dead').length === 1 ? 'leads' : 'lead'} nowhere</small>`}</h2>
       ${spaces.length > 1 && html`<select aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option>${s}</option>`)}</select>`}
       <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address or image" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
       ${theirs.length > 0 && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System apps</span></label>`}

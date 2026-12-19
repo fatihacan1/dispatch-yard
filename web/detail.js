@@ -100,8 +100,8 @@ export function Logs({ c, ns, pods, cmd }) {
   return html`<div class="logs">
     <div class="bar"><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Only lines with" value=${find} onInput=${(e) => search(e.target.value)} aria-label="Filter the logs" /></label>
       ${pods.length > 1 && html`<select aria-label="Copy" value=${pod} onChange=${(e) => pick(e.target.value)}><option value="*">All copies</option>${pods.map((p) => html`<option value=${p.name}>${p.name}</option>`)}</select>`}
-      ${names.length > 1 && html`<select aria-label="Container" value=${inside} onChange=${(e) => choose(e.target.value)}>${names.map((n) => html`<option>${n}</option>`)}</select>`}
-      <label class="switch"><input type="checkbox" checked=${previous} onChange=${() => back(!previous)} /><i></i><span>Before the crash</span></label></div>
+      ${names.length > 1 && html`<select aria-label="Container" value=${inside} onChange=${(e) => choose(e.target.value)}>${names.map((n) => html`<option key=${n} value=${n} selected=${n === inside}>${n}</option>`)}</select>`}
+      ${(previous || pods.some((p) => p.restarts)) && html`<label class="switch"><input type="checkbox" checked=${previous} onChange=${() => back(!previous)} /><i></i><span>Before the crash</span></label>`}</div>
     <div class="sheet"><div class="out" ref=${box} onScroll=${scrolled} tabindex="0" role="log" aria-label="Logs"></div>
       ${!follow && html`<button class="main float" onClick=${() => { stick.current = true; box.current.scrollTop = box.current.scrollHeight }}>Back to the newest</button>`}</div>
     <p class="aside" role="status">${state}</p>
@@ -137,7 +137,7 @@ function Shell({ c, l, refresh }) {
   if (c.id === 'demo') return html`<${Note} title="No shell">The example is not a real cluster, so there is nothing to go into.<//>`
   if (!on) return html`<${Note} title="No shell">No copy is running to go into.<//>`
   if (!c.unlocked) return html`<div class="note"><h3>${c.name} is locked</h3><p>A shell can change things inside the app, so it needs an unlocked cluster.</p><button class="main" onClick=${async () => { await api(`/clusters/${c.id}`, 'PATCH', { unlocked: true }); refresh() }}>Unlock ${c.name}</button></div>`
-  return html`<div class="shell"><div class="bar">${pods.length > 1 && html`<select aria-label="Copy" value=${on.name} onChange=${(e) => pick(e.target.value)}>${pods.map((p) => html`<option>${p.name}</option>`)}</select>`}<button class="text" onClick=${() => again(n + 1)}>Start again</button></div>
+  return html`<div class="shell"><div class="bar">${pods.length > 1 && html`<select aria-label="Copy" value=${on.name} onChange=${(e) => pick(e.target.value)}>${pods.map((p) => html`<option key=${p.name} value=${p.name} selected=${p.name === on.name}>${p.name}</option>`)}</select>`}<button class="text" onClick=${() => again(n + 1)}>Start again</button></div>
     <div class="term" ref=${box}></div><${Command} text=${kubectl(c, 'exec', '-it', on.name, '-n', l.ns, '--', 'sh')} /></div>`
 }
 
@@ -160,17 +160,32 @@ function Versions({ c, l, setAsk }) {
     ${i > 0 && html`<button class="text" onClick=${() => setAsk({ title: `Go back to version ${v.revision}?`, text: 'The app starts with the image and the settings it had then. ConfigMaps, Secrets and the data on its disk do not go back.', command: kubectl(c, 'rollout', 'undo', obj(l), `--to-revision=${v.revision}`, '-n', l.ns), yes: 'Go back', run: () => api(`/c/${c.id}/act`, 'POST', { verb: 'undo', kind: l.kind, ns: l.ns, name: l.name, revision: v.revision }) })}>Go back</button>`}</li>`)}</ul>`
 }
 
+/** The lines that differ, after what is the same at both ends of every change. Good enough for an edit by hand. */
+function Diff({ from, to }) {
+  const a = from.split('\n'), b = to.split('\n'), out = []
+  let i = 0, j = 0
+  while (i < a.length || j < b.length) {
+    if (i < a.length && a[i] === b[j]) { i++; j++; continue }
+    let step = 1, x = a.length, y = b.length
+    search: for (; step <= a.length - i + b.length - j; step++) for (let k = 0; k <= step; k++) if (i + k < a.length && j + step - k < b.length && a[i + k] === b[j + step - k]) { x = i + k; y = j + step - k; break search }
+    while (i < x) out.push(html`<del>- ${a[i++]}</del>`)
+    while (j < y) out.push(html`<ins>+ ${b[j++]}</ins>`)
+  }
+  return html`<div class="diff" role="region" aria-label="What changes" tabindex="0">${out}</div>`
+}
+
 export function Yaml({ c, at, refresh }) {
   const q = query(at)
-  const [d, set] = useState(null), [text, edit] = useState(''), [say, tell] = useState(''), [busy, work] = useState(false)
+  const [d, set] = useState(null), [text, edit] = useState(''), [say, tell] = useState(''), [busy, work] = useState(false), [look, review] = useState(false)
   const load = () => api(`/c/${c.id}/yaml?${q}`).then((d) => { set(d); edit(d.yaml) }, (e) => set({ error: e.message }))
   useEffect(() => { set(null); tell(''); load() }, [c.id, q])
   if (!d) return html`<${Wait}>Reading<//>`
   if (d.error) return html`<${Note} title="This could not be read">${d.error}<//>`
   const changed = text !== d.yaml
-  const save = async () => { work(true); tell(''); try { await api(`/c/${c.id}/yaml?${q}`, 'PUT', text); await load(); tell('Saved'); refresh?.() } catch (e) { tell(e.message) } work(false) }
+  const save = async () => { work(true); tell(''); try { await api(`/c/${c.id}/yaml?${q}`, 'PUT', text); await load(); review(false); tell('Saved'); refresh?.() } catch (e) { tell(e.message) } work(false) }
+  if (look && changed) return html`<div class="ask"><h3>Save ${at.name} to ${c.name}?</h3><${Diff} from=${d.yaml} to=${text} />${say && html`<p class="why" role="alert">${say}</p>`}<div class="row"><button class="main" disabled=${busy} onClick=${save}>${busy ? 'Saving' : 'Save to the cluster'}</button><button class="text" onClick=${() => { review(false); tell('') }}>Keep editing</button></div></div>`
   return html`<div class="yaml"><textarea spellcheck="false" aria-label="YAML" readonly=${!d.editable || !c.unlocked} value=${text} onInput=${(e) => edit(e.target.value)}></textarea>
-    <div class="row">${!d.editable ? html`<p class="aside">The values of a Secret are hidden here, so it cannot be edited as text.</p>` : !c.unlocked ? html`<p class="aside">Unlock ${c.name} to edit.</p>` : html`<button class="main" disabled=${!changed || busy} onClick=${save}>${busy ? 'Saving' : 'Save to the cluster'}</button>${changed && html`<button class="text" onClick=${() => edit(d.yaml)}>Undo my edits</button>`}`}${say && html`<p class=${say === 'Saved' ? 'aside' : 'why'} role="status">${say}</p>`}</div></div>`
+    <div class="row">${!d.editable ? html`<p class="aside">The values of a Secret are hidden here, so it cannot be edited as text.</p>` : !c.unlocked ? html`<p class="aside">Unlock ${c.name} to edit.</p>` : html`<button class="main" disabled=${!changed} onClick=${() => { tell(''); review(true) }}>Review the change</button>${changed && html`<button class="text" onClick=${() => edit(d.yaml)}>Undo my edits</button>`}`}${say && html`<p class=${say === 'Saved' ? 'aside' : 'why'} role="status">${say}</p>`}</div></div>`
 }
 
 export function Detail({ c, l, view, refresh, close }) {

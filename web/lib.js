@@ -27,11 +27,11 @@ const still = matchMedia('(prefers-reduced-motion: reduce)')
 /** Changes the page. With an element, that element grows into the new view (motion-source: R26). */
 export function go(to, from) {
   const set = () => { location.hash = to; return new Promise((r) => setTimeout(r, 30)) }
-  if (!document.startViewTransition || still.matches || !from) return void (location.hash = to)
+  if (!document.startViewTransition || still.matches || !from || document.querySelector('.detail')) return void (location.hash = to)
   from.style.viewTransitionName = 'line'
   document.documentElement.dataset.travel = 'in'
   const t = document.startViewTransition(() => { from.style.viewTransitionName = ''; return set() })
-  t.finished.finally(() => delete document.documentElement.dataset.travel)
+  t.ready.catch(() => {}); t.finished.catch(() => {}).finally(() => delete document.documentElement.dataset.travel)
 }
 
 /** Asks again and again while the page is visible. Keeps the old answer when one attempt fails. */
@@ -80,7 +80,7 @@ const REASON = {
   CrashLoopBackOff: 'Starts and crashes, again and again', Error: 'Stopped with an error', OOMKilled: 'Ran out of memory and was stopped',
   ImagePullBackOff: 'The image cannot be downloaded', ErrImagePull: 'The image cannot be downloaded', InvalidImageName: 'The image name is wrong',
   CreateContainerConfigError: 'A setting or secret it needs is missing', CreateContainerError: 'The container could not be made', RunContainerError: 'The container could not be started',
-  Unschedulable: 'No machine has room for it', NotReady: 'Runs, but says it is not ready', Evicted: 'Was removed because the machine was full', Failed: 'Failed', Completed: 'Ended',
+  Unschedulable: 'No machine has room for it', NotReady: 'Runs, but says it is not ready', Evicted: 'Was removed because the machine was full', Failed: 'Failed', Completed: 'Ends by itself, though it should keep running',
 }
 export const reason = (r) => REASON[r] || r || 'Not running'
 export const STATE = { ok: 'Running', warn: 'Needs a look', down: 'Down', starting: 'Starting', off: 'Switched off', dead: 'Leads nowhere' }

@@ -76,15 +76,28 @@ pub async fn counts(c: &Arc<Cluster>) -> Result<Value> {
     }).await
 }
 
+/// "3m20s", "2d4h" in seconds. What is no such time goes last.
+fn span(s: &str) -> u64 {
+    let (mut all, mut n) = (0, None);
+    for c in s.chars() {
+        let unit = match c { '0'..='9' => { n = Some(n.unwrap_or(0) * 10 + c as u64 - 48); continue } 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, 'y' => 31536000, _ => return u64::MAX };
+        let Some(v) = n.take() else { return u64::MAX };
+        all += v * unit;
+    }
+    if s.is_empty() || n.is_some() { u64::MAX } else { all }
+}
+
 /// The same table kubectl prints: the cluster itself says which columns a kind has.
 pub async fn table(c: &Arc<Cluster>, r: &Ref) -> Result<Value> {
     let req = http::Request::get(r.path()? + "?limit=500").header("accept", "application/json;as=Table;v=v1;g=meta.k8s.io,application/json").body(vec![])?;
     let t: Value = c.client()?.request(req).await.map_err(plain)?;
     let keep: Vec<usize> = arr(&t, "/columnDefinitions").enumerate().filter(|(_, c)| c["priority"].as_i64().unwrap_or(0) == 0).map(|(i, _)| i).collect();
-    let rows: Vec<Value> = arr(&t, "/rows").map(|r| {
+    let mut rows: Vec<Value> = arr(&t, "/rows").map(|r| {
         let cells: Vec<Value> = keep.iter().map(|i| r["cells"][i].clone()).collect();
         json!({ "ns": r["object"]["metadata"]["namespace"], "name": r["object"]["metadata"]["name"], "cells": cells })
     }).collect();
+    // Events come sorted by name, which helps nobody: the newest goes first.
+    if r.plural == "events" { rows.sort_by_key(|r| span(r["cells"][0].as_str().unwrap_or(""))) }
     let columns: Vec<Value> = keep.iter().map(|i| t["columnDefinitions"][i]["name"].clone()).collect();
     Ok(json!({ "columns": columns, "rows": rows, "more": t["metadata"]["remainingItemCount"] }))
 }
@@ -229,6 +242,7 @@ pub async fn act(c: &Arc<Cluster>, a: &Act) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn spans() { assert_eq!((span("3m20s"), span("2d4h"), span("<unknown>"), span("")), (200, 187200, u64::MAX, u64::MAX)); }
 
     fn r(group: &str, ns: &str, name: &str) -> Ref { Ref { group: group.into(), version: "v1".into(), plural: "things".into(), ns: ns.into(), name: name.into() } }
 

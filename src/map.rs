@@ -146,12 +146,15 @@ fn trouble(p: &Value) -> Option<(String, String)> {
         if let Some(w) = s.pointer("/state/waiting") {
             let r = str_at(w, "/reason");
             if !["", "ContainerCreating", "PodInitializing"].contains(&r) {
+                if r == "CrashLoopBackOff" && last == "Completed" { return Some((last.into(), str_at(w, "/message").into())) }
                 return Some(if last == "OOMKilled" { (last.into(), String::new()) } else { (r.into(), str_at(w, "/message").into()) });
             }
         }
         if let Some(t) = s.pointer("/state/terminated") && t["exitCode"].as_i64().unwrap_or(0) != 0 {
             return Some((str_at(t, "/reason").into(), format!("exit code {}", t["exitCode"])));
         }
+        // Ended without an error, but this pod is meant to run on.
+        if s.pointer("/state/terminated").is_some() && str_at(p, "/spec/restartPolicy") == "Always" { return Some(("Completed".into(), "exit code 0".into())) }
         if last == "OOMKilled" && age(str_at(s, "/lastState/terminated/finishedAt")) < 3600 { return Some((last.into(), String::new())) }
     }
     if phase == "Pending" && let Some(c) = arr(p, "/status/conditions").find(|c| c["type"] == "PodScheduled" && c["status"] == "False") {
@@ -447,6 +450,15 @@ mod tests {
         assert_eq!((str_at(l, "/doors/0/host"), &l["doors"][0]["tls"], str_at(l, "/doors/0/broken")), ("a.shop.test", &json!(true), ""));
         assert_eq!(str_at(l, "/doors/1/broken"), "port");
         assert_eq!((str_at(l, "/services/0/name"), &l["disks"][0]["used"], str_at(l, "/config/0/name")), ("web", &json!(900), "db"));
+    }
+
+    #[test]
+    fn a_pod_that_ends_without_an_error_is_not_running() {
+        let pod = |policy: &str, state: Value| json!({ "spec": { "restartPolicy": policy }, "status": { "phase": "Running", "containerStatuses": [{ "state": state, "lastState": { "terminated": { "reason": "Completed", "exitCode": 0 } } }] } });
+        let why = |p: &Value| trouble(p).map(|t| t.0).unwrap_or_default();
+        assert_eq!(why(&pod("Always", json!({ "terminated": { "reason": "Completed", "exitCode": 0 } }))), "Completed");
+        assert_eq!(why(&pod("Always", json!({ "waiting": { "reason": "CrashLoopBackOff" } }))), "Completed");
+        assert_ne!(why(&pod("Never", json!({ "terminated": { "reason": "Completed", "exitCode": 0 } }))), "Completed");
     }
 
     #[test]

@@ -59,7 +59,7 @@ const tests = {
     await until('a new revision', () => kubectl('get', 'deploy', 'redis', '-o', 'jsonpath={.metadata.annotations.deployment\\.kubernetes\\.io/revision}') !== now)
     await p.goto(`${BASE}/#/${ID}/all/configmaps/shop/web-settings`)
     const t = p.locator('textarea'); await t.waitFor(); const word = 'hello ' + Date.now()
-    await t.fill((await t.inputValue()).replace(/GREETING: .*/, `GREETING: ${word}`)); await p.getByRole('button', { name: 'Save to the cluster' }).click(); await p.getByText('Saved').waitFor()
+    await t.fill((await t.inputValue()).replace(/GREETING: .*/, `GREETING: ${word}`)); await p.getByRole('button', { name: 'Review the change' }).click(); await p.locator('.diff ins', { hasText: word }).waitFor(); assert.equal(await p.locator('.diff del').count(), 1); await p.getByRole('button', { name: 'Save to the cluster' }).click(); await p.getByText('Saved').waitFor()
     assert.equal(kubectl('get', 'cm', 'web-settings', '-o', 'jsonpath={.data.GREETING}'), word)
   },
   async 'a copy is replaced after holding the button'() {
@@ -70,7 +70,7 @@ const tests = {
     await p.mouse.down(); await p.waitForTimeout(1100); await p.mouse.up(); await until('a new pod', () => uid() !== old)
   },
   async 'a shell runs inside a pod'() {
-    const p = await open(app('Deployment', 'storefront', 'shell')); await p.locator('.xterm-screen').waitFor(); await p.waitForTimeout(1500)
+    const p = await open(app('Deployment', 'storefront', 'shell')); await p.locator('.xterm-screen').waitFor(); assert.match(await p.locator('.shell select').inputValue(), /^storefront-/); await p.waitForTimeout(1500)
     await p.keyboard.type('echo $((6*7))-$GREETING\n'); await until('the answer of the shell', async () => /42-/.test(await p.locator('.xterm-rows').innerText()))
   },
   async 'a job runs now'() {
@@ -91,6 +91,18 @@ const tests = {
     p.on('load', () => loads++); await p.goto(`${BASE}/#/${ID}`); await p.getByText('checkout is down').waitFor(); await p.waitForTimeout(4500); assert.equal(loads, 1)
     id = 'new'; await until('a reload', () => loads === 2, 9000); await p.getByText('checkout is down').waitFor(); await p.waitForTimeout(4500); assert.equal(loads, 2)
   },
+  async 'the log of a job opens in its place'() {
+    const p = await open(`${BASE}/#/demo/jobs`, { width: 1366, height: 800 }); await p.locator('.runs > li > button').first().click(); await p.locator('.runs .command code').waitFor()
+    const box = (s) => p.locator(s).first().boundingBox(); assert.ok((await box('.runs .command')).height < 80, 'the command is one line'); assert.ok((await box('.jobs .top b')).y < 200, 'the name stays at the top')
+  },
+  async 'a pod leads to the logs of its app'() {
+    const p = await open(`${BASE}/#/${ID}/all/pods`); await p.locator('td a', { hasText: 'storefront-' }).first().click(); await p.locator('.toapp a', { hasText: 'Logs' }).click(); await p.locator('.detail .out').waitFor(); await p.locator('.detail h2', { hasText: 'storefront' }).waitFor()
+  },
+  async 'events come newest first'() {
+    const t = await (await fetch(`${BASE}/api/c/${ID}/table?version=v1&plural=events`)).json(); const s = (x) => [...x.matchAll(/(\d+)([smhd])/g)].reduce((a, [, n, u]) => a + n * { s: 1, m: 60, h: 3600, d: 86400 }[u], 0)
+    const l = t.rows.map((r) => s(r.cells[0])); assert.ok(l.length > 5); assert.deepEqual(l, [...l].sort((a, b) => a - b))
+  },
+  async 'one app after the other opens cleanly'() { const p = await open(`${BASE}/#/${ID}`, { width: 1900, height: 900 }); for (const n of ['redis', 'postgres']) { await p.locator('.line .who', { hasText: n }).click(); await p.locator('.detail h2', { hasText: n }).waitFor() } },
   async 'the resources are counted and found'() {
     const p = await open(`${BASE}/#/${ID}/all`); const n = kubectl('get', 'deploy', '-A', '-o', 'name').split('\n').length
     await p.locator('.board a', { hasText: 'Deployment' }).locator('b', { hasText: String(n) }).waitFor()

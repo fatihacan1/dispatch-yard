@@ -101,14 +101,15 @@ function Machines({ c, m }) {
     ${m.disks.length > 0 && html`<ul class="disks">${m.disks.map((d) => html`<li key=${d.ns + d.name}><span><b>${d.name}</b><small>${d.ns}${d.class ? ', ' + d.class : ''}${d.inUse ? '' : ', no app uses it'}</small></span><span class="num">${d.used != null ? `${bytes(d.used)} of ` : ''}${bytes(d.size)}</span>${d.used != null && html`<${Meter} used=${d.used} size=${d.size} />`}</li>`)}</ul>`}`
 }
 
-function Table({ c, kind, rest, kinds }) {
+function Table({ c, m, kind, rest }) {
   const [ns, name] = rest
   const path = `/c/${c.id}/table?` + query({ group: kind.group, version: kind.version, plural: kind.plural })
   const [t, error] = usePoll(path, 8000), [find, set] = useState('')
   const base = [c.id, 'all', kind.group ? `${kind.plural}.${kind.group}` : kind.plural]
-  if (name) return html`<a class="crumb" href=${link(...base)}><${Icon} name="back" size="18" />${kind.kind}</a><h2 class="objname">${name}</h2><${Yaml} c=${c} at=${{ group: kind.group, version: kind.version, plural: kind.plural, ns: ns === '-' ? '' : ns, name }} /><${Command} text=${kubectl(c, 'get', base[2], name, ...(ns === '-' ? [] : ['-n', ns]), '-o', 'yaml')} />`
+  const app = name && (kind.kind === 'Pod' ? m.lines.find((l) => l.ns === ns && l.pods.some((p) => p.name === name)) : m.lines.find((l) => l.kind === kind.kind && l.ns === ns && l.name === name))
+  if (name) return html`<a class="crumb" href=${link(...base)}><${Icon} name="back" size="18" />${kind.kind}</a><h2 class="objname">${name}</h2>${app && html`<nav class="row toapp" aria-label="Its app">${[['', `Open ${app.name}`], ['logs', 'Logs'], ['shell', 'Shell']].map(([v, w]) => html`<a class="plainbtn" key=${w} href=${link(c.id, 'map', app.id, ...(v ? [v] : []))}>${w}</a>`)}</nav>`}<${Yaml} c=${c} at=${{ group: kind.group, version: kind.version, plural: kind.plural, ns: ns === '-' ? '' : ns, name }} /><${Command} text=${kubectl(c, 'get', base[2], name, ...(ns === '-' ? [] : ['-n', ns]), '-o', 'yaml')} />`
   const rows = (t?.rows || []).filter((r) => !find || (r.ns + ' ' + r.cells.join(' ')).toLowerCase().includes(find.toLowerCase()))
-  return html`<div class="bar"><h2>${kind.kind}</h2><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Find in this list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label></div>
+  return html`<div class="bar"><h2>${kind.kind}</h2><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder=${kind.namespaced ? 'Name or namespace' : 'Name'} value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label></div>
     ${KNOWN.find(([k]) => k === kind.kind) && html`<p class="aside">${KNOWN.find(([k]) => k === kind.kind)[1]}</p>`}
     ${error && !t ? html`<${Note} title="This list could not be read">${error}<//>` : !t ? html`<${Wait}>Reading<//>` : !rows.length ? html`<${Note} title=${find ? 'No match' : 'None'}>${find ? 'Try a shorter word.' : 'The cluster has none of these.'}<//>` : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table><thead><tr>${kind.namespaced && html`<th>Namespace</th>`}${t.columns.map((x) => html`<th>${x}</th>`)}</tr></thead><tbody>${rows.map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td>${r.ns}</td>`}${r.cells.map((x, i) => html`<td class=${/^(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Error|Failed|Pending|Degraded|OutOfSync|NotReady|Lost)$/.test(x) || /^(\d+)\/(\d+)$/.test(x) && x.split('/')[0] !== x.split('/')[1] ? 'bad' : ''}>${i === 0 ? html`<a href=${link(...base, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
     ${t?.more > 0 && html`<p class="aside">${t.more} more are not shown.</p>`}<${Command} text=${kubectl(c, 'get', base[2], ...(kind.namespaced ? ['-A'] : []))} />`
@@ -144,7 +145,7 @@ function Everything({ c, m, rest }) {
   if (rest[0]) {
     const k = kinds.find((k) => idOf(k) === rest[0]); if (!k) return html`<${Note} title="This cluster does not know that kind" />`
     const near = groups.find((g) => g.kinds.includes(k)) || { name: 'Add-ons', color: '--l6', kinds: addons.includes(k) ? addons.slice(0, 10) : [k] }
-    return html`<nav class="near" aria-label=${near.name} style=${{ '--c': `var(${near.color})` }}><a class="up" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />All</a>${near.kinds.map((x) => html`<a key=${idOf(x)} href=${link(c.id, 'all', idOf(x))} aria-current=${x === k ? 'page' : null}>${SHORT[x.kind] || x.kind}<b>${counts?.[idOf(x)] ?? ''}</b></a>`)}</nav><${Table} key=${rest[0]} c=${c} kind=${k} rest=${rest.slice(1)} />`
+    return html`<nav class="near" aria-label=${near.name} style=${{ '--c': `var(${near.color})` }}><a class="up" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />All</a>${near.kinds.map((x) => html`<a key=${idOf(x)} href=${link(c.id, 'all', idOf(x))} aria-current=${x === k ? 'page' : null}>${SHORT[x.kind] || x.kind}<b>${counts?.[idOf(x)] ?? ''}</b></a>`)}</nav><${Table} key=${rest[0]} c=${c} m=${m} kind=${k} rest=${rest.slice(1)} />`
   }
   const word = find.trim().toLowerCase(), fits = (...w) => w.join(' ').toLowerCase().includes(word)
   const used = addons.filter((k) => counts?.[idOf(k)] > 0).sort((a, b) => counts[idOf(b)] - counts[idOf(a)])
