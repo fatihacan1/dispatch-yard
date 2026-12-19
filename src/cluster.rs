@@ -254,7 +254,7 @@ async fn open_tunnel(d: &Def) -> Result<(Kubeconfig, Tunnel)> {
     let url: http::Uri = cluster.server.clone().unwrap_or_default().parse().context("The kubeconfig has no usable server address")?;
     let (host, port) = (url.host().unwrap_or("127.0.0.1").to_string(), url.port_u16().unwrap_or(443));
     let local = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
-    // `cat` waits on our pipe, so the tunnel also ends by itself when Switchyard is killed.
+    // `cat` waits on our pipe, so the tunnel also ends by itself when Yard is killed.
     let mut child = ssh(d).stdin(Stdio::piped()).args(["-L", &format!("127.0.0.1:{local}:{host}:{port}"), "--", &d.ssh, "cat"]).spawn()?;
     let until = Instant::now() + Duration::from_secs(20);
     loop {
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(short_context("gke_proj_europe-west1_shop"), "shop");
     }
     #[tokio::test] async fn add_refuses_ssh_options() {
-        let dir = std::env::temp_dir().join(format!("switchyard-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yard-test-{}", std::process::id()));
         let r = Registry { file: dir.join("clusters.json"), map: Default::default() };
         for bad in ["-oProxyCommand=calc", "root@host;reboot", "a b", ""] { assert!(r.add(Def { name: "x".into(), ssh: bad.into(), ..Default::default() }).is_err(), "{bad}") }
     }

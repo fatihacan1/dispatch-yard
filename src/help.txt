@@ -1,6 +1,6 @@
-Switchyard: your Kubernetes clusters as a transit map, over SSH tunnels.
+Yard: what runs in your Kubernetes clusters and where it is broken, over SSH tunnels.
 Base: http://127.0.0.1:3270  No token. Only this computer is answered.
-Every change (POST, PATCH, PUT, DELETE) needs the header "X-Switchyard: 1". Bodies are JSON.
+Every change (POST, PATCH, PUT, DELETE) needs the header "X-Yard: 1". Bodies are JSON.
 {"ok":false,"error":"..."} means it did not happen.
 
 A cluster is LOCKED until its owner unlocks it on the page. Agents: never unlock a cluster yourself, ask the user.
@@ -11,6 +11,7 @@ LOOK
   GET  /api/c/<id>/map              apps with addresses, services, pods, disks; jobs, machines, warnings, alerts
   GET  /api/c/<id>/logs?ns=&pods=a,b[&container=][&previous=true][&tail=300]     server-sent events; follows
   GET  /api/c/<id>/kinds            every kind the cluster knows
+  GET  /api/c/<id>/counts           how many objects of every kind
   GET  /api/c/<id>/table?group=&version=v1&plural=pods[&ns=]                     what "kubectl get" prints
   GET  /api/c/<id>/yaml?group=apps&version=v1&plural=deployments&ns=&name=       values of Secrets are hidden
   GET  /api/c/<id>/helm             installed Helm releases

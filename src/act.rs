@@ -55,6 +55,27 @@ pub async fn kinds(c: &Arc<Cluster>) -> Result<Value> {
     }).await
 }
 
+/// How many objects of every kind there are. Asks for one of each and lets the cluster say how many more it has; only names travel, never values.
+pub async fn counts(c: &Arc<Cluster>) -> Result<Value> {
+    use futures::StreamExt;
+    let (cl, all) = (c.client()?, kinds(c).await?);
+    cached(c, "counts", 20, async move {
+        let asks: Vec<(String, String)> = all.as_array().into_iter().flatten().map(|k| {
+            let (g, v, p) = (str_at(k, "/group"), str_at(k, "/version"), str_at(k, "/plural"));
+            if g.is_empty() { (p.into(), format!("/api/{v}/{p}")) } else { (format!("{p}.{g}"), format!("/apis/{g}/{v}/{p}")) }
+        }).collect();
+        let got: Vec<(String, Option<u64>)> = futures::stream::iter(asks).map(|(id, path)| {
+            let cl = cl.clone();
+            async move {
+                let req = http::Request::get(path + "?limit=1").header("accept", "application/json;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io").body(vec![]);
+                let n = match req { Ok(r) => cl.request::<Value>(r).await.ok().map(|l| arr(&l, "/items").count() as u64 + l["metadata"]["remainingItemCount"].as_u64().unwrap_or(0)), Err(_) => None };
+                (id, n)
+            }
+        }).buffer_unordered(12).collect().await;
+        Ok(Value::Object(got.into_iter().filter_map(|(k, n)| Some((k, n?.into()))).collect()))
+    }).await
+}
+
 /// The same table kubectl prints: the cluster itself says which columns a kind has.
 pub async fn table(c: &Arc<Cluster>, r: &Ref) -> Result<Value> {
     let req = http::Request::get(r.path()? + "?limit=500").header("accept", "application/json;as=Table;v=v1;g=meta.k8s.io,application/json").body(vec![])?;

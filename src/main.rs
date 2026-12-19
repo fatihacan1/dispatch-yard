@@ -1,4 +1,4 @@
-//! Switchyard: your Kubernetes clusters as a transit map. A local page on 127.0.0.1, SSH tunnels behind it.
+//! Yard: your Kubernetes clusters as a transit map. A local page on 127.0.0.1, SSH tunnels behind it.
 mod act;
 mod cluster;
 mod forward;
@@ -41,7 +41,7 @@ impl IntoResponse for Oops {
 }
 fn ok() -> Out { Ok(Json(json!({ "ok": true }))) }
 
-fn port() -> u16 { std::env::var("SWITCHYARD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3270) }
+fn port() -> u16 { std::env::var("YARD_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3270) }
 
 /// Only this computer's own page may talk to us: no other website (CSRF), no borrowed domain (DNS rebinding).
 async fn guard(h: HeaderMap, r: Request, next: Next) -> Response {
@@ -50,9 +50,9 @@ async fn guard(h: HeaderMap, r: Request, next: Next) -> Response {
     let (host, origin) = (text(header::HOST), text(header::ORIGIN));
     let same = origin.strip_prefix("http://").is_some_and(|o| ours.iter().any(|x| x == o));
     let harmless = r.method().is_safe() && !r.uri().path().ends_with("/shell");
-    let marked = h.contains_key("x-switchyard");
+    let marked = h.contains_key("x-yard");
     if !ours.contains(&host) || !(origin.is_empty() || same) || !(harmless || same || marked) {
-        return (StatusCode::FORBIDDEN, "Switchyard only answers its own page. Scripts send the header X-Switchyard: 1 with a change.").into_response();
+        return (StatusCode::FORBIDDEN, "Yard only answers its own page. Scripts send the header X-Yard: 1 with a change.").into_response();
     }
     let mut res = next.run(r).await;
     let out = res.headers_mut();
@@ -105,6 +105,7 @@ async fn retry(State(r): App, Path(id): Id) -> Out { r.get(&id)?.retry(); ok() }
 
 async fn get_map(State(r): App, Path(id): Id) -> Out { Ok(Json(map::map(&r.get(&id)?).await?)) }
 async fn kinds(State(r): App, Path(id): Id) -> Out { Ok(Json(act::kinds(&r.get(&id)?).await?)) }
+async fn counts(State(r): App, Path(id): Id) -> Out { Ok(Json(act::counts(&r.get(&id)?).await?)) }
 async fn table(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::table(&r.get(&id)?, &q).await?)) }
 async fn yaml(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::yaml(&r.get(&id)?, &q).await?)) }
 async fn apply(State(r): App, Path(id): Id, Query(q): Query<Ref>, body: String) -> Out { Ok(Json(act::apply(&r.get(&id)?, &q, &body).await?)) }
@@ -159,6 +160,7 @@ fn cluster_routes() -> Router<Arc<Registry>> {
     Router::new()
         .route("/map", get(get_map))
         .route("/kinds", get(kinds))
+        .route("/counts", get(counts))
         .route("/table", get(table))
         .route("/yaml", get(yaml).put(apply))
         .route("/helm", get(helm))
@@ -177,7 +179,7 @@ async fn main() -> Result<()> {
     #[allow(deprecated)] // the other provider needs a C toolchain with NASM on Windows
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port())).await.map_err(|e| anyhow!("Port {} is not free: {e}", port()))?;
-    let registry = Registry::load(std::env::var("SWITCHYARD_DATA").unwrap_or_else(|_| "data".into()).into())?;
+    let registry = Registry::load(std::env::var("YARD_DATA").unwrap_or_else(|_| "data".into()).into())?;
     let app = Router::new()
         .route("/api/clusters", get(clusters).post(add))
         .route("/api/clusters/{id}", patch(change).delete(remove))
@@ -185,11 +187,11 @@ async fn main() -> Result<()> {
         .route("/api/summary", get(summary))
         .nest("/api/c/{id}", cluster_routes())
         .route("/help", get(|| async { HELP }))
-        .route("/dispatch.json", get(|| async { Json(json!({ "name": "Switchyard", "page": "/", "icon": "/favicon.svg" })) }))
+        .route("/dispatch.json", get(|| async { Json(json!({ "name": "Yard", "page": "/", "icon": "/favicon.svg" })) }))
         .fallback(page)
         .layer(middleware::from_fn(guard))
         .with_state(registry);
-    println!("Switchyard is on http://127.0.0.1:{}", port());
+    println!("Yard is on http://127.0.0.1:{}", port());
     axum::serve(listener, app).await?;
     Ok(())
 }

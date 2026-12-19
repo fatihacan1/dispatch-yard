@@ -1,12 +1,12 @@
 {
-  "name": "dispatch-switchyard",
+  "name": "dispatch-yard",
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Your Kubernetes clusters as a transit map, over SSH tunnels, for Dispatch",
+  "description": "See what runs in your Kubernetes clusters and where it is broken, for Dispatch",
   "scripts": {
     "build": "cargo build --release",
-    "switchyard": "cargo run --release --quiet",
+    "yard": "cargo run --release --quiet",
     "test": "cargo test && node tests/page.mjs"
   }
 }

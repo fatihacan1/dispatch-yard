@@ -1,14 +1,16 @@
 // Shared parts: the server, the address bar, small words and pictures.
 import { html, useState, useEffect, useRef } from '/vendor/preact.js'
-export { html, useState, useEffect, useRef }
+import { DEMO, answer, demoLogs } from '/demo.js'
+export { html, useState, useEffect, useRef, DEMO, demoLogs }
 
 export async function api(path, method = 'GET', body) {
+  if (/^\/(c|clusters)\/demo(\/|$)/.test(path)) return answer(path, method, body)
   const raw = typeof body === 'string'
   const r = await fetch('/api' + path, {
     method,
-    headers: { 'X-Switchyard': '1', ...(body && { 'Content-Type': raw ? 'text/plain' : 'application/json' }) },
+    headers: { 'X-Yard': '1', ...(body && { 'Content-Type': raw ? 'text/plain' : 'application/json' }) },
     body: body && (raw ? body : JSON.stringify(body)),
-  }).catch(() => { throw new Error('Switchyard itself does not answer. Is it still running?') })
+  }).catch(() => { throw new Error('Yard itself does not answer. Is it still running?') })
   const j = await r.json().catch(() => ({ error: 'The answer could not be read.' }))
   if (!r.ok || j.ok === false) throw new Error(j.error || 'That did not work.')
   return j
@@ -118,7 +120,7 @@ export const CLOUD_NAME = { aws: 'Amazon EKS', gcp: 'Google GKE', azure: 'Azure 
 const PATHS = {
   map: 'M3 6h6l6 12h6M3 18h4', clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0', machine: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.500h.01M8 16.500h.01', all: 'M4 6h16M4 12h16M4 18h10',
   lock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 7 0v3', unlock: 'M6 11h12v9H6zM8.500 11V8a3.500 3.500 0 0 1 6.700-1.400', search: 'm20 20-4.500-4.500M17 10.500a6.500 6.500 0 1 1-13 0 6.500 6.500 0 0 1 13 0', plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
-  close: 'M6 6l12 12M18 6 6 18', copy: 'M9 9h11v11H9zM15 9V4H4v11h5', back: 'M14 6l-6 6 6 6', check: 'm5 12.500 4.500 4.500L19 7.500', down: 'm7 10 5 5 5-5', more: 'M5 12h.01M12 12h.01M19 12h.01',
+  forward: 'M4 5h16v11H4zM9 20h6M12 16v4M12 8v5M9.500 10.500 12 13l2.500-2.500', close: 'M6 6l12 12M18 6 6 18', copy: 'M9 9h11v11H9zM15 9V4H4v11h5', back: 'M14 6l-6 6 6 6', check: 'm5 12.500 4.500 4.500L19 7.500', down: 'm7 10 5 5 5-5', more: 'M5 12h.01M12 12h.01M19 12h.01',
 }
 export const Icon = ({ name, size = 20 }) => html`<svg class="icon" width=${size} height=${size} viewBox="0 0 24 24" aria-hidden="true"><path d=${PATHS[name]} /></svg>`
 

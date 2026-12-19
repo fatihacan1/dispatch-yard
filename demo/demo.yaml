@@ -1,4 +1,4 @@
-# A small shop with some things broken on purpose, to see what Switchyard says about them.
+# A small shop with some things broken on purpose, to see what Yard says about them.
 #   kubectl apply -f demo/demo.yaml        kubectl delete namespace shop
 apiVersion: v1
 kind: Namespace

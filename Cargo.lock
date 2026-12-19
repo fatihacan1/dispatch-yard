@@ -1605,29 +1605,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "switchyard"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "flate2",
- "futures",
- "http",
- "k8s-openapi",
- "kube",
- "mime_guess",
- "rust-embed",
- "rustls",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tokio",
- "tokio-stream",
- "tokio-util",
-]
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2076,6 +2053,29 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "yard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "flate2",
+ "futures",
+ "http",
+ "k8s-openapi",
+ "kube",
+ "mime_guess",
+ "rust-embed",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+]
 
 [[package]]
 name = "zerocopy"

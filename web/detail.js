@@ -1,8 +1,8 @@
 // One app, close up: its line from top to bottom, its logs, a shell, its settings, versions and YAML.
-import { html, useState, useEffect, useRef, api, query, link, color, tech, Logo, Icon, Copy, Command, Hold, Wait, Note, reason, STATE, bytes, cores, ago, count, kubectl, obj, API } from '/lib.js'
+import { html, useState, useEffect, useRef, api, query, link, color, tech, Logo, Icon, Copy, Command, Hold, Wait, Note, reason, STATE, bytes, cores, ago, count, kubectl, obj, API, demoLogs } from '/lib.js'
 import { stations, Ring, Branch, url, title } from '/map.js'
 
-const VIEWS = [['', 'Line'], ['logs', 'Logs'], ['shell', 'Shell'], ['settings', 'Settings'], ['versions', 'Versions'], ['yaml', 'YAML']]
+const VIEWS = [['', 'Overview'], ['logs', 'Logs'], ['shell', 'Shell'], ['settings', 'Settings'], ['versions', 'Versions'], ['yaml', 'YAML']]
 
 /** Tabs with one underline that travels: the front edge leaves first. motion-source: micro-02 */
 export function Tabs({ list, at, onPick, label }) {
@@ -47,7 +47,7 @@ function Actions({ c, l, refresh, setAsk }) {
 
 function Route({ c, l, refresh, setAsk }) {
   const st = stations(l)
-  const TITLE = { address: ['Address', 'Ingress'], service: ['Door', 'Service'], pods: ['Copies', 'Pods'], disk: ['Disk', 'Persistent volume claim'] }
+  const TITLE = { address: ['Ingress', 'web address'], service: ['Service', 'name and port inside the cluster'], pods: ['Pods', 'running copies'], disk: ['Volume', 'disk'] }
   return html`<ol class="route">${st.map((s, i) => html`<li key=${s.kind} class=${(i < st.length - 1 ? 'on' : '') + (st[i + 1]?.bad ? ' cut' : '')} style=${{ '--i': i }}>
     <${Ring} s=${{ ...s, pods: [] }} l=${l} />
     <div><h3>${TITLE[s.kind][0]} <span>${TITLE[s.kind][1]}</span></h3>
@@ -87,7 +87,7 @@ export function Logs({ c, ns, pods, cmd }) {
     if (!which) return
     box.current.replaceChildren(); set('Connecting'); let wait = [], frame = 0
     const flush = () => { frame = 0; const f = document.createDocumentFragment(); wait.forEach((e) => f.append(add(e))); wait = []; const b = box.current; if (!b) return; b.append(f); while (b.childElementCount > 4000) b.firstChild.remove(); if (stick.current) b.scrollTop = b.scrollHeight }
-    const es = new EventSource(`/api/c/${c.id}/logs?` + query({ ns, pods: which, container: inside, previous: previous || '' }))
+    const es = c.id === 'demo' ? demoLogs(which.split(',')) : new EventSource(`/api/c/${c.id}/logs?` + query({ ns, pods: which, container: inside, previous: previous || '' }))
     es.onopen = () => set('Live')
     es.onmessage = (e) => { wait.push(JSON.parse(e.data)); if (!frame) frame = requestAnimationFrame(flush) }
     es.addEventListener('end', () => { es.close(); set('Ended') })
@@ -134,6 +134,7 @@ function Shell({ c, l, refresh }) {
     })
     return () => { gone = true; watch?.disconnect(); ws?.close(); t?.dispose() }
   }, [on?.name, c.unlocked, n])
+  if (c.id === 'demo') return html`<${Note} title="No shell">The example is not a real cluster, so there is nothing to go into.<//>`
   if (!on) return html`<${Note} title="No shell">No copy is running to go into.<//>`
   if (!c.unlocked) return html`<div class="note"><h3>${c.name} is locked</h3><p>A shell can change things inside the app, so it needs an unlocked cluster.</p><button class="main" onClick=${async () => { await api(`/clusters/${c.id}`, 'PATCH', { unlocked: true }); refresh() }}>Unlock ${c.name}</button></div>`
   return html`<div class="shell"><div class="bar">${pods.length > 1 && html`<select aria-label="Copy" value=${on.name} onChange=${(e) => pick(e.target.value)}>${pods.map((p) => html`<option>${p.name}</option>`)}</select>`}<button class="text" onClick=${() => again(n + 1)}>Start again</button></div>

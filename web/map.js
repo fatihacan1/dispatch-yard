@@ -1,5 +1,5 @@
 // The map: every app is a line, every Kubernetes object on its way is a station.
-import { html, useState, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, STATE, bytes, count } from '/lib.js'
+import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, STATE, bytes, count } from '/lib.js'
 
 /** The stations of one app, in the order a visitor passes them. */
 export function stations(l, forwards = []) {
@@ -8,7 +8,7 @@ export function stations(l, forwards = []) {
   if (l.doors.length || open.length) out.push({ kind: 'address', bad: l.doors.find((d) => d.broken === 'port') && l.state !== 'dead' ? 'Asks for a port the service does not have' : '', doors: l.doors, open })
   if (l.state === 'dead') {
     const gone = l.doors[0].broken === 'service'
-    out.push({ kind: 'service', bad: gone ? 'There is no service with this name' : '', services: gone ? [{ name: l.missing, ports: [] }] : l.services })
+    out.push({ kind: 'service', bad: gone ? 'Does not exist' : '', services: gone ? [{ name: l.missing, ports: [] }] : l.services })
     if (!gone) out.push({ kind: 'pods', bad: 'No app stands behind this service', pods: [] })
     return out
   }
@@ -21,7 +21,8 @@ export function stations(l, forwards = []) {
 /** An address that leads nowhere has no app, so it goes by its address. */
 export const title = (l) => l.state === 'dead' && l.doors[0].host || l.name
 export const url = (d) => `${d.tls ? 'https' : 'http'}://${d.host}${d.path && d.path !== '/' ? d.path : ''}`
-const COLUMNS = [['address', 'Address', 'Ingress'], ['service', 'Door', 'Service'], ['pods', 'Copies', 'Pods'], ['disk', 'Disk', 'Volume']]
+const COLUMNS = [['address', 'Ingress', 'web address'], ['service', 'Service', 'port inside'], ['pods', 'Pods', 'running copies'], ['disk', 'Volume', 'disk']]
+const desk = matchMedia('(min-width: 1081px)')
 
 const stop = (e) => e.stopPropagation()
 
@@ -36,10 +37,10 @@ function Label({ s, l }) {
     const d = s.doors[0]
     const more = s.doors.length + s.open.length - 1
     return html`${d?.host ? html`<a href=${url(d)} target="_blank" rel="noreferrer" onClick=${stop}>${d.host}</a>` : html`<b>${d ? 'Every address' : `${s.open[0].ip}:${s.open[0].port}`}</b>`}
-      <small>${s.bad || (more > 0 ? `and ${more} more` : d ? (d.tls ? 'Encrypted' : 'Not encrypted') : 'Public port')}</small>`
+      <small class=${s.bad || more > 0 || !d?.tls ? '' : 'plain'}>${s.bad || (more > 0 ? `and ${more} more` : d ? (d.tls ? 'Encrypted' : 'Not encrypted') : 'Public port')}</small>`
   }
-  if (s.kind === 'service') return html`<b>${s.services[0].name}</b><small>${s.bad || (s.services.length > 1 ? `and ${s.services.length - 1} more` : s.services[0].ports.length ? 'Port ' + s.services[0].ports.map((p) => p.port).slice(0, 3).join(', ') : 'No port')}</small>`
-  if (s.kind === 'pods') return html`<b>${l.state === 'dead' ? 'Nothing' : l.state === 'off' ? 'Switched off' : `${l.ready} of ${l.want} ready`}</b><small>${s.bad || s.warn || (l.state === 'starting' ? 'Starting' : l.mem ? bytes(l.mem) + ' memory' : '')}</small>`
+  if (s.kind === 'service') return html`<b>${s.services[0].name}</b><small>${s.bad || (s.services.length > 1 ? `and ${s.services.length - 1} more` : s.services[0].ports.length ? ':' + s.services[0].ports.map((p) => p.port).slice(0, 3).join(', ') : 'No port')}</small>`
+  if (s.kind === 'pods') return html`<b>${l.state === 'dead' ? 'Nothing' : l.state === 'off' ? 'Switched off' : `${l.ready} of ${l.want} ready`}</b><small class=${!s.bad && !s.warn && l.state !== 'starting' ? 'plain' : ''}>${s.bad || s.warn || (l.state === 'starting' ? 'Starting' : l.mem ? bytes(l.mem) + ' memory' : '')}</small>`
   const d = s.disks[0]
   return html`<b>${bytes(d.size)}</b><small>${s.bad || (s.disks.length > 1 ? `and ${s.disks.length - 1} more` : d.used != null ? `${Math.round(d.used / d.size * 100)}% full` : d.name)}</small>`
 }
@@ -64,13 +65,13 @@ export function Branch({ c, l, refresh, compact }) {
         <svg class="bend" width="52" height="92" aria-hidden="true"><path d="M9.5 0V62Q9.5 66 12.300 68.800L26 82.500Q29.500 86 34 86H50" pathLength="1" /></svg>
         ${f ? html`<span class="ring"></span><span class="local">${web ? html`<a href=${`http://localhost:${f.local}`} target="_blank" rel="noreferrer">localhost:${f.local}</a>` : html`<b>localhost:${f.local}</b>`}<small>${f.error || 'Open on this computer'}</small></span>
           <${Copy} text=${`localhost:${f.local}`} label="Copy the address" /><button class="text" disabled=${!!busy} onClick=${() => flip(p)}>Close</button>`
-        : html`<button class="open" disabled=${!!busy} onClick=${() => flip(p)}>${busy === p.service + p.port ? 'Opening' : compact ? 'Open here' : `Open ${p.port} here`}</button>`}
+        : html`<button class="open" disabled=${!!busy} onClick=${() => flip(p)}>${busy === p.service + p.port ? 'Opening' : compact ? 'Open here' : `Open ${p.port} here`}</button><button class="mini fwd" disabled=${!!busy} onClick=${() => flip(p)} aria-label=${`Open ${p.service} on this computer`} title="Open on this computer (kubectl port-forward)"><${Icon} name="forward" size="16" /></button>`}
       </div>` })}
     ${error && html`<p class="why" role="alert">${error}</p>`}
   </div>`
 }
 
-function Line({ c, l, refresh, n }) {
+function App({ c, l, refresh, n }) {
   const st = stations(l, c.forwards)
   const at = (k) => st.find((s) => s.kind === k)
   const last = st[st.length - 1].kind
@@ -88,6 +89,7 @@ function Line({ c, l, refresh, n }) {
         <div class=${'label' + (s.bad ? ' bad' : s.warn ? ' warn' : '')}><span class="sr">${word}: </span><${Label} s=${s} l=${l} /></div>
         ${k === 'service' && !s.bad && l.state !== 'dead' && html`<${Branch} c=${c} l=${l} refresh=${refresh} compact />`}`}</div>`
     })}
+    <span class="use">${l.mem ? html`<b>${cores(l.cpu)}</b><b>${bytes(l.mem)}</b>` : ''}</span>
   </li>`
 }
 
@@ -118,21 +120,44 @@ function Problems({ c, list }) {
   </section>`
 }
 
+/** The whole cluster in five figures. */
+function Pulse({ c, m, own }) {
+  const sum = (k) => m.nodes.some((n) => n[k] != null) ? m.nodes.reduce((a, n) => a + (n[k] || 0), 0) : null
+  const want = own.filter((l) => !['off', 'dead'].includes(l.state)), well = want.filter((l) => l.state === 'ok').length
+  const up = m.nodes.filter((n) => n.ready).length, pods = own.reduce((a, l) => a + l.ready, 0), asked = own.reduce((a, l) => a + l.want, 0)
+  const share = (a, b) => a == null || !b ? null : a / b
+  const cpu = share(sum('cpu'), sum('cpuTotal')), mem = share(sum('mem'), sum('memTotal'))
+  const cell = (word, big, small, part, to, bad) => html`<a href=${to} class=${bad ? 'ill' : ''}><span>${word}</span><b>${big}<small>${small}</small></b>${part != null && html`<i class="gauge"><i style=${{ transform: `scaleX(${Math.min(1, part)})` }}></i></i>`}</a>`
+  return html`<section class="pulse" aria-label="The cluster at a glance">
+    ${cell('Apps running', well, ` of ${want.length}`, share(well, want.length), link(c.id, 'map'), well < want.length)}
+    ${cell('Pods ready', pods, ` of ${asked}`, share(pods, asked), link(c.id, 'all', 'pods'), pods < asked)}
+    ${cell('Machines', up, ` of ${m.nodes.length}`, share(up, m.nodes.length), link(c.id, 'machines'), up < m.nodes.length)}
+    ${cell('Processor', cpu == null ? 'Unknown' : Math.round(cpu * 100) + '%', cpu == null ? '' : ` of ${sum('cpuTotal')} cores`, cpu, link(c.id, 'machines'), cpu > .9)}
+    ${cell('Memory', mem == null ? 'Unknown' : Math.round(mem * 100) + '%', mem == null ? '' : ` of ${bytes(sum('memTotal'))}`, mem, link(c.id, 'machines'), mem > .9)}
+  </section>`
+}
+
 export function MapView({ c, m, refresh }) {
+  const [wide, fit] = useState(desk.matches), [ns, pick] = useState('')
+  useEffect(() => { const f = () => fit(desk.matches); desk.addEventListener('change', f); return () => desk.removeEventListener('change', f) }, [])
   const [find, set] = useState('')
   const [system, show] = useState(false)
   const hit = (l) => !find || [l.name, l.ns, l.kind, ...l.images, ...l.doors.map((d) => d.host), ...l.services.map((s) => s.name)].join(' ').toLowerCase().includes(find.toLowerCase())
   const own = m.lines.filter((l) => !l.system), theirs = m.lines.filter((l) => l.system)
-  const list = (system ? m.lines : own).filter(hit)
+  const all = system ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort()
+  const list = all.filter((l) => hit(l) && (!ns || l.ns === ns))
+  const groups = wide ? spaces.map((s) => [s, list.filter((l) => l.ns === s)]).filter(([, l]) => l.length) : [['', list]]
   return html`
+    <${Pulse} c=${c} m=${m} own=${own} />
     ${m.alerts.length > 0 && html`<${Problems} c=${c} list=${m.alerts} />`}
-    <div class="bar"><h2>${count(own.length, 'line')}</h2>
+    <div class="bar"><h2>${count(own.length, 'app')}</h2>
+      ${spaces.length > 1 && html`<select aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option>${s}</option>`)}</select>`}
       <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address or image" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
       ${theirs.length > 0 && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System apps</span></label>`}
     </div>
-    <div class="head" aria-hidden="true"><span></span>${COLUMNS.map(([k, w, term]) => html`<span key=${k}><b>${w}</b> ${term}</span>`)}</div>
-    ${list.length ? html`<ul class="lines">${list.map((l, n) => html`<${Line} key=${l.id} c=${c} l=${l} n=${n} refresh=${refresh} />`)}</ul>`
-      : html`<${Note} title=${find ? 'No line matches' : 'No apps yet'}>${find ? 'Try a shorter word.' : 'Apply something to this cluster and its line appears here.'}<//>`}
+    <div class="head" aria-hidden="true"><span><b>App</b></span>${COLUMNS.map(([k, w, term]) => html`<span key=${k}><b>${w}</b> ${term}</span>`)}<span class="use"><b>CPU</b><b>Memory</b></span></div>
+    ${list.length ? groups.map(([s, ls]) => html`<section class="space" key=${s}>${s && html`<h3>${s}<span>${ls.length}</span></h3>`}<ul class="lines">${ls.map((l, n) => html`<${App} key=${l.id} c=${c} l=${l} n=${n} refresh=${refresh} />`)}</ul></section>`)
+      : html`<${Note} title=${find ? 'No app matches' : 'No apps yet'}>${find ? 'Try a shorter word.' : 'Apply something to this cluster and it appears here.'}<//>`}
     ${m.unread.length > 0 && html`<p class="aside">This sign-in may not read: ${m.unread.map((u) => u.kind).join(', ')}.</p>`}`
 }
 export { STATE }

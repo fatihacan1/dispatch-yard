@@ -1,20 +1,21 @@
-<p align="center"><img src="web/favicon.svg" width="112" height="112" alt="Switchyard"></p>
+<p align="center"><img src="web/favicon.svg" width="112" height="112" alt="Yard"></p>
 
-<h1 align="center">Switchyard</h1>
+<h1 align="center">Yard</h1>
 
-<p align="center"><b>Your Kubernetes clusters as a transit map.</b></p>
+<p align="center"><b>See what runs in your Kubernetes cluster, and where it is broken.</b></p>
 
 <p align="center">A tool of <a href="https://github.com/fatihacan1/dispatch-app">Dispatch</a> · Rust · SSH tunnels · local page on port 3270</p>
 
-![Every app is a line from its address to its disk](docs/map.png)
+![Every app is one row, from its web address to its disk](docs/apps.png)
 
-Most Kubernetes tools show fifty lists and leave it to you to put them together. Switchyard draws the line instead: a web
-address comes in through an **Ingress**, reaches a **Service**, then the **Pods** of an app, and ends at its **disk**. When something is
-broken, the line is cut exactly there, and one plain sentence says why.
+Most Kubernetes tools show fifty lists and leave it to you to put them together. Yard shows one row per app and reads like a request
+travels: a web address (**Ingress**) leads to a **Service**, that leads to the **Pods**, and those use a **Volume**. When something is
+broken, the row is cut exactly there, and one plain sentence says why.
 
 ## What it does
 
-- **The map.** Every app with its addresses, service, copies and disks. Ingress, Traefik IngressRoute and Gateway API are understood.
+- **Apps.** Every app with its addresses, service, pods, disks, CPU and memory, by namespace. Ingress, Traefik IngressRoute and Gateway
+  API are understood.
 - **What needs a look.** Crashing apps, images that cannot be downloaded, addresses that lead nowhere, full disks, failed jobs,
   machines under pressure, and databases that have a public port.
 - **Open here.** One press brings a service to `localhost`, like `kubectl port-forward`, and it finds the next pod by itself when the
@@ -24,12 +25,16 @@ broken, the line is cut exactly there, and one plain sentence says why.
 - **Logs** of all copies in one place, also from before a crash. **A shell** inside a pod. **Settings** from ConfigMaps and Secrets. **YAML**
   to read and edit.
 - **Jobs** with their timetable in words, their last runs and their logs, and a button to run one now.
-- **Everything else** too: every kind the cluster knows, your own CRDs included, with the same columns `kubectl get` prints, and Helm
-  releases.
+- **Resources.** Every kind the cluster knows, your own CRDs included, sorted by purpose and counted. One search finds pods, apps,
+  addresses and volumes. Lists have the same columns `kubectl get` prints.
 - **Many clusters**, one switch. Your own servers over SSH; EKS, AKS, GKE, Docker Desktop and the rest from your kubeconfig.
 - **Made for a phone as well.** The same page works from 360 pixels up, and `/api/summary` gives a small answer for a widget.
 
-<p align="center"><img src="docs/phone-map.png" width="270" alt="The map on a phone"> <img src="docs/phone-app.png" width="270" alt="One app on a phone"> <img src="docs/phone-logs.png" width="270" alt="Logs on a phone"></p>
+No cluster at hand? Pick **Example** in the list of clusters: a full made-up shop that lives only in your browser. All pictures here show it.
+
+![Every kind of object, sorted by purpose and counted](docs/resources.png)
+
+<p align="center"><img src="docs/phone-apps.png" width="270" alt="The apps on a phone"> <img src="docs/phone-app.png" width="270" alt="One app on a phone"> <img src="docs/phone-logs.png" width="270" alt="Logs on a phone"></p>
 
 ## Run
 
@@ -42,14 +47,14 @@ cargo run --release        # http://127.0.0.1:3270
 In Dispatch, add it by hand as a tool (`~/.dispatch/custom-tools.json`):
 
 ```json
-{ "id": "switchyard", "name": "Switchyard", "command": "npm run switchyard", "cwd": "<this folder>", "page": "http://127.0.0.1:3270", "autostart": true, "agents": true }
+{ "id": "yard", "name": "Yard", "command": "npm run yard", "cwd": "<this folder>", "page": "http://127.0.0.1:3270", "autostart": true, "agents": true }
 ```
 
-`SWITCHYARD_PORT` changes the port and `SWITCHYARD_DATA` the folder for the list of clusters (default: `data`).
+`YARD_PORT` changes the port and `YARD_DATA` the folder for the list of clusters (default: `data`).
 
 ## Add a cluster
 
-**Your own server** (k3s, RKE2, kubeadm): press the name at the top, then *Add a cluster*, and give its SSH address. Switchyard reads the
+**Your own server** (k3s, RKE2, kubeadm): press the name at the top, then *Add a cluster*, and give its SSH address. Yard reads the
 kubeconfig over SSH and talks to the cluster through a tunnel, so port 6443 stays closed to the internet.
 
 **AWS, Azure, Google Cloud**: the same page shows the one command that adds the cluster to your kubeconfig. Every context in it appears by
@@ -75,16 +80,17 @@ Anyone who can run programs as you on this computer can also use an unlocked clu
 
 ## For scripts and agents
 
-`GET /help` lists the whole local API. Changes need the header `X-Switchyard: 1` and an unlocked cluster.
+`GET /help` lists the whole local API. Changes need the header `X-Yard: 1` and an unlocked cluster.
 
 ## How it is made
 
 | Part | What |
 | --- | --- |
 | `src/cluster.rs` | The list of clusters, the SSH tunnels, reconnecting |
-| `src/map.rs` | Turns the raw lists of Kubernetes into lines, and finds what is wrong |
+| `src/map.rs` | Turns the raw lists of Kubernetes into apps, and finds what is wrong |
 | `src/act.rs` | Reading and changing single objects |
 | `src/forward.rs`, `src/shell.rs` | Open here, and the terminal |
+| `web/demo.js` | The example cluster |
 | `web/` | The page: plain JavaScript with Preact, no build step, packed into the program |
 
 ## Tests

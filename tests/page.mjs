@@ -5,10 +5,10 @@ import { createRequire } from 'module'
 import { execFileSync } from 'child_process'
 import assert from 'assert/strict'
 const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM || import.meta.url)('playwright')
-const BASE = `http://127.0.0.1:${process.env.SWITCHYARD_PORT || 3270}`, ID = process.argv[2] || 'local-docker-desktop'
+const BASE = `http://127.0.0.1:${process.env.YARD_PORT || 3270}`, ID = process.argv[2] || 'local-docker-desktop'
 const kubectl = (...a) => execFileSync('kubectl', ['--context', 'docker-desktop', '-n', 'shop', ...a], { encoding: 'utf8' }).trim()
 const app = (kind, name, view) => `${BASE}/#/${ID}/map/${encodeURIComponent(`shop/${kind}/${name}`)}${view ? '/' + view : ''}`
-const lock = (unlocked) => fetch(`${BASE}/api/clusters/${ID}`, { method: 'PATCH', headers: { 'X-Switchyard': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ unlocked }) })
+const lock = (unlocked) => fetch(`${BASE}/api/clusters/${ID}`, { method: 'PATCH', headers: { 'X-Yard': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ unlocked }) })
 const until = async (what, f, ms = 45000) => { const end = Date.now() + ms; for (;;) { if (await f()) return; if (Date.now() > end) throw new Error('Waited too long for: ' + what); await new Promise((r) => setTimeout(r, 500)) } }
 
 const browser = await chromium.launch()
@@ -18,7 +18,7 @@ const tests = {
   async 'a stranger cannot change anything'() {
     const r = (h, url = '/api/clusters/' + ID) => fetch(BASE + url, { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...h }, body: '{"unlocked":true}' }).then((r) => r.status)
     assert.equal(await r({}), 403)
-    assert.equal(await r({ Origin: 'https://evil.example', 'X-Switchyard': '1' }), 403)
+    assert.equal(await r({ Origin: 'https://evil.example', 'X-Yard': '1' }), 403)
   },
   async 'the map shows the shop and what is broken'() {
     const p = await open(`${BASE}/#/${ID}`)
@@ -77,6 +77,22 @@ const tests = {
     const p = await open(`${BASE}/#/${ID}/jobs`); const jobs = () => kubectl('get', 'jobs', '-o', 'name').split('\n').filter((j) => j.includes('manual')).length; const n = jobs()
     await p.getByText('Every 5 minutes').waitFor(); await p.getByRole('button', { name: 'Run now' }).click(); await until('a new job', () => jobs() > n)
   },
+  async 'the example cluster is full and stays in the browser'() {
+    const p = await open(`${BASE}/#/demo`), asked = []; p.on('request', (r) => /demo/.test(r.url()) && !/demo\.js/.test(r.url()) && asked.push(r.url()))
+    await p.getByText('checkout is down').waitFor(); assert.ok(await p.locator('.line').count() >= 30)
+    await p.goto(`${BASE}/#/demo/all`); await p.locator('.board a', { hasText: 'Deployment' }).click(); await p.locator('td', { hasText: 'storefront' }).first().waitFor()
+    await p.goto(`${BASE}/#/demo/all`); await p.getByLabel('Find anything').fill('redis'); await p.locator('.found a', { hasText: 'redis-0' }).first().waitFor()
+    await p.goto(`${BASE}/#/demo/map/${encodeURIComponent('payments/Deployment/checkout')}/logs`); await p.locator('.out .bad').first().waitFor()
+    assert.deepEqual(asked, [])
+  },
+  async 'the resources are counted and found'() {
+    const p = await open(`${BASE}/#/${ID}/all`); const n = kubectl('get', 'deploy', '-A', '-o', 'name').split('\n').length
+    await p.locator('.board a', { hasText: 'Deployment' }).locator('b', { hasText: String(n) }).waitFor()
+    await p.getByLabel('Find anything').fill('storefront'); await p.locator('.found a', { hasText: 'Deployment in shop' }).waitFor()
+  },
+  async 'the example fits every window'() {
+    for (const width of [360, 768, 1081, 1280, 2200]) { const p = await open(`${BASE}/#/demo`, { width, height: 800 }); for (const h of ['map', 'jobs', 'machines', 'all', 'all/pods']) { await p.goto(`${BASE}/#/demo/${h}`); await p.waitForTimeout(350); const o = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(o <= 0, `${h} is ${o}px too wide at ${width}`) } }
+  },
   async 'every page fits a phone'() {
     for (const width of [360, 390, 768]) { const p = await open(`${BASE}/#/${ID}`, { width, height: 800 }); for (const h of ['map', 'jobs', 'machines', 'all', 'all/pods', 'map/' + encodeURIComponent('shop/Deployment/storefront')]) { await p.goto(`${BASE}/#/${ID}/${h}`); await p.waitForTimeout(700); const o = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(o <= 0, `${h} is ${o}px too wide at ${width}`) } }
   },
@@ -86,7 +102,7 @@ await lock(true)
 const only = process.env.ONLY
 await Promise.all(Object.entries(tests).filter(([n]) => !only || n.includes(only)).map(async ([name, f]) => { const t = Date.now(); try { await f(); console.log('ok  ', name, `${((Date.now() - t) / 1000).toFixed(1)}s`) } catch (e) { bad++; console.log('FAIL', name, '\n    ', String(e.message).slice(0, 600)) } }))
 await lock(false)
-const refused = await fetch(`${BASE}/api/c/${ID}/act`, { method: 'POST', headers: { 'X-Switchyard': '1', 'Content-Type': 'application/json' }, body: '{"verb":"restart","kind":"Deployment","ns":"shop","name":"redis"}' })
+const refused = await fetch(`${BASE}/api/c/${ID}/act`, { method: 'POST', headers: { 'X-Yard': '1', 'Content-Type': 'application/json' }, body: '{"verb":"restart","kind":"Deployment","ns":"shop","name":"redis"}' })
 if (refused.status === 400 && /locked/.test(await refused.text())) console.log('ok   a locked cluster refuses changes'); else { bad++; console.log('FAIL a locked cluster refuses changes') }
 if (errors.length) { bad++; console.log('FAIL errors in the page\n    ', [...new Set(errors)].join('\n     ')) }
 await browser.close()

@@ -1,10 +1,10 @@
 // The frame: which cluster, which page, and the pages that are not the map.
 import { render } from '/vendor/preact.js'
-import { html, useState, useEffect, useRef, api, query, route, link, usePoll, Icon, Logo, CLOUD, CLOUD_NAME, Copy, Command, Wait, Note, KNOWN, ago, bytes, cores, count, kubectl } from '/lib.js'
+import { html, useState, useEffect, useRef, api, query, route, link, usePoll, Icon, Logo, DEMO, CLOUD, CLOUD_NAME, Copy, Command, Wait, Note, KNOWN, ago, bytes, cores, count, kubectl } from '/lib.js'
 import { MapView } from '/map.js'
 import { Detail, Tabs, Yaml, Logs, Meter } from '/detail.js'
 
-const PAGES = [['map', 'Map', 'map'], ['jobs', 'Jobs', 'clock'], ['machines', 'Machines', 'machine'], ['all', 'Everything', 'all']]
+const PAGES = [['map', 'Apps', 'map'], ['jobs', 'Jobs', 'clock'], ['machines', 'Machines', 'machine'], ['all', 'Resources', 'all']]
 const PHASE = { ready: 'Connected', connecting: 'Connecting', error: 'Not connected' }
 
 /** The big name is the switch between clusters. The list unrolls from it. motion-source: micro-24 */
@@ -15,9 +15,10 @@ function Switcher({ list, c }) {
     addEventListener('pointerdown', out); addEventListener('keydown', key)
     return () => { removeEventListener('pointerdown', out); removeEventListener('keydown', key) }
   }, [])
+  list = [...list, DEMO]
   const groups = [...new Set(list.map((x) => x.group || 'This computer'))]
   return html`<div class="switcher" ref=${box}>
-    <button class="name" aria-expanded=${open} aria-haspopup="true" onClick=${() => set(!open)}>${c && html`<${Logo} name=${CLOUD[c.provider]} size="34" />`}<h1>${c ? c.name : 'Switchyard'}</h1><${Icon} name="down" size="24" /></button>
+    <button class="name" aria-expanded=${open} aria-haspopup="true" onClick=${() => set(!open)}>${c && html`<${Logo} name=${CLOUD[c.provider]} size="34" />`}<h1>${c ? c.name : 'Yard'}</h1><${Icon} name="down" size="20" /></button>
     <div class="menu" inert=${!open}>${groups.map((g) => html`<section key=${g}><h3>${g}</h3>${list.filter((x) => (x.group || 'This computer') === g).map((x) => html`<a key=${x.id} href=${link(x.id)} aria-current=${x.id === c?.id ? 'page' : null} onClick=${() => set(false)}><${Logo} name=${CLOUD[x.provider]} size="26" /><span><b>${x.name}</b><small>${CLOUD_NAME[x.provider]}${x.version ? ' ' + x.version.replace(/[+-].*/, '') : ''}${x.phase !== 'ready' ? ', ' + PHASE[x.phase].toLowerCase() : ''}</small></span></a>`)}</section>`)}
       <a class="add" href=${link('add')} onClick=${() => set(false)}><${Icon} name="plus" size="22" /><b>Add a cluster</b></a></div>
   </div>`
@@ -26,7 +27,7 @@ function Switcher({ list, c }) {
 function Lock({ c, refresh }) {
   const [busy, set] = useState(false)
   const flip = async () => { set(true); try { await api(`/clusters/${c.id}`, 'PATCH', { unlocked: !c.unlocked }); await refresh() } finally { set(false) } }
-  return html`<button class=${'lock' + (c.unlocked ? ' open' : '')} disabled=${busy} onClick=${flip} aria-pressed=${c.unlocked} title=${c.unlocked ? 'Changes are possible. Press to lock.' : 'Only looking. Press to allow changes.'}><${Icon} name=${c.unlocked ? 'unlock' : 'lock'} size="18" /><span>${c.unlocked ? 'Changes on' : 'Only looking'}</span></button>`
+  return html`<button class=${'lock' + (c.unlocked ? ' open' : '')} disabled=${busy} onClick=${flip} aria-pressed=${c.unlocked} title=${c.unlocked ? 'Changes are possible. Press to lock.' : 'Read-only. Press to allow changes.'}><${Icon} name=${c.unlocked ? 'unlock' : 'lock'} size="18" /><span>${c.unlocked ? 'Changes on' : 'Read-only'}</span></button>`
 }
 
 function Broken({ c, refresh }) {
@@ -53,9 +54,9 @@ function Add({ refresh }) {
   }[kind]
   const save = async (e) => { e.preventDefault(); tell(''); const [, host, port] = /^(.*?)(?::(\d+))?$/.exec(f.ssh.trim()); try { const r = await api('/clusters', 'POST', { ...f, ssh: host, sshPort: port ? +port : null }); await refresh(); location.hash = link(r.id) } catch (x) { tell(x.message) } }
   const field = (k, label, more) => html`<label class="field"><span>${label}</span><input value=${f[k]} onInput=${(e) => set({ ...f, [k]: e.target.value })} ...${more} /></label>`
-  return html`<section class="addpage"><h2>Where does the cluster run?</h2>
+  return html`<section class="addpage"><h2>Where does the cluster run?</h2><p class="aside">No cluster at hand? <a href=${link('demo')}>Look at the example</a>.</p>
     <div class="kinds" role="radiogroup" aria-label="Where the cluster runs">${KINDS.map(([k, w, logo]) => html`<label key=${k}><input type="radio" name="kind" checked=${kind === k} onChange=${() => pick(k)} /><${Logo} name=${logo} size="40" /><b>${w}</b></label>`)}</div>
-    ${kind === 'server' ? html`<form onSubmit=${save}><p>Switchyard goes in over SSH and finds the cluster by itself. The Kubernetes port stays closed to the internet.</p>
+    ${kind === 'server' ? html`<form onSubmit=${save}><p>Yard goes in over SSH and finds the cluster by itself. The Kubernetes port stays closed to the internet.</p>
       ${field('name', 'Name', { placeholder: 'Shop', required: true })}${field('ssh', 'SSH address', { placeholder: 'root@203.0.113.10', required: true, autocapitalize: 'off', spellcheck: false })}${field('sshKey', 'Private key, if not your usual one', { placeholder: '~/.ssh/id_ed25519', spellcheck: false })}${field('group', 'Group, if you like', { placeholder: 'Work' })}
       ${say && html`<p class="why" role="alert">${say}</p>`}<button class="main">Connect</button></form>`
     : html`<div class="cli"><p>Run this once in a terminal. The cluster then appears in the list by itself. You need ${CLI.need}.</p>
@@ -82,10 +83,10 @@ function Jobs({ c, m, refresh }) {
   const list = m.jobs.filter((j) => system || !j.system)
   const act = async (j, verb) => { set(j.ns + j.name); tell(''); try { await api(`/c/${c.id}/act`, 'POST', { verb, kind: j.kind, ns: j.ns, name: j.name }); await refresh() } catch (e) { tell(e.message) } set('') }
   const RUN = { done: 'Done', failed: 'Failed', running: 'Running' }
-  return html`<div class="bar"><h2>${count(list.length, 'job')}</h2>${m.jobs.some((j) => j.system) && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System jobs</span></label>`}</div>
+  return html`<div class="bar"><h2>${count(list.length, 'job')}${!c.unlocked && list.length > 0 && html`<small>Unlock the cluster to run or pause one</small>`}</h2>${m.jobs.some((j) => j.system) && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System jobs</span></label>`}</div>
     ${say && html`<p class="why" role="alert">${say}</p>`}
     ${!list.length ? html`<${Note} title="No jobs">A CronJob or a Job shows up here with its last runs.<//>` : html`<ul class="jobs">${list.map((j) => html`<li key=${j.ns + j.name}><div class="top"><span><b>${j.name}</b><small>${j.kind === 'CronJob' ? (j.paused ? 'Paused. ' : '') + CRON(j.schedule) + (j.zone ? ` (${j.zone})` : '') : 'Runs once'}, in ${j.ns}</small></span>
-        ${j.kind === 'CronJob' && (c.unlocked ? html`<span class="row"><button class="plainbtn" disabled=${!!busy} onClick=${() => act(j, 'run')}>${busy === j.ns + j.name ? 'Working' : 'Run now'}</button><button class="text" disabled=${!!busy} onClick=${() => act(j, j.paused ? 'resume' : 'pause')}>${j.paused ? 'Resume' : 'Pause'}</button></span>` : html`<small class="aside">Unlock to run it</small>`)}</div>
+        ${j.kind === 'CronJob' && (c.unlocked && html`<span class="row"><button class="plainbtn" disabled=${!!busy} onClick=${() => act(j, 'run')}>${busy === j.ns + j.name ? 'Working' : 'Run now'}</button><button class="text" disabled=${!!busy} onClick=${() => act(j, j.paused ? 'resume' : 'pause')}>${j.paused ? 'Resume' : 'Pause'}</button></span>`)}</div>
       ${j.runs.length ? html`<ol class="runs">${j.runs.slice(0, 5).map((r) => html`<li key=${r.name}><button disabled=${!r.pods.length} aria-expanded=${log === r.name} onClick=${() => read(log === r.name ? null : r.name)}><b class=${r.state}>${RUN[r.state]}</b><span>${ago(r.started)} ago${r.ended ? `, took ${ago(new Date(Date.now() - (new Date(r.ended) - new Date(r.started))))}` : ''}</span></button>${log === r.name && html`<${Logs} c=${c} ns=${j.ns} pods=${r.pods.map((name) => ({ name, containers: [] }))} cmd=${kubectl(c, 'logs', 'job/' + r.name, '-n', j.ns)} />`}</li>`)}</ol>` : html`<p class="aside">It has not run yet.</p>`}</li>`)}</ul>`}`
 }
 
@@ -107,28 +108,64 @@ function Table({ c, kind, rest, kinds }) {
   const base = [c.id, 'all', kind.group ? `${kind.plural}.${kind.group}` : kind.plural]
   if (name) return html`<a class="crumb" href=${link(...base)}><${Icon} name="back" size="18" />${kind.kind}</a><h2 class="objname">${name}</h2><${Yaml} c=${c} at=${{ group: kind.group, version: kind.version, plural: kind.plural, ns: ns === '-' ? '' : ns, name }} /><${Command} text=${kubectl(c, 'get', base[2], name, ...(ns === '-' ? [] : ['-n', ns]), '-o', 'yaml')} />`
   const rows = (t?.rows || []).filter((r) => !find || (r.ns + ' ' + r.cells.join(' ')).toLowerCase().includes(find.toLowerCase()))
-  return html`<a class="crumb" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />Everything</a>
-    <div class="bar"><h2>${kind.kind}</h2><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Find in this list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label></div>
+  return html`<div class="bar"><h2>${kind.kind}</h2><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Find in this list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label></div>
     ${KNOWN.find(([k]) => k === kind.kind) && html`<p class="aside">${KNOWN.find(([k]) => k === kind.kind)[1]}</p>`}
-    ${error && !t ? html`<${Note} title="This list could not be read">${error}<//>` : !t ? html`<${Wait}>Reading<//>` : !rows.length ? html`<${Note} title=${find ? 'No match' : 'None'}>${find ? 'Try a shorter word.' : 'The cluster has none of these.'}<//>` : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table><thead><tr>${kind.namespaced && html`<th>Namespace</th>`}${t.columns.map((x) => html`<th>${x}</th>`)}</tr></thead><tbody>${rows.map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td>${r.ns}</td>`}${r.cells.map((x, i) => html`<td>${i === 0 ? html`<a href=${link(...base, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
+    ${error && !t ? html`<${Note} title="This list could not be read">${error}<//>` : !t ? html`<${Wait}>Reading<//>` : !rows.length ? html`<${Note} title=${find ? 'No match' : 'None'}>${find ? 'Try a shorter word.' : 'The cluster has none of these.'}<//>` : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table><thead><tr>${kind.namespaced && html`<th>Namespace</th>`}${t.columns.map((x) => html`<th>${x}</th>`)}</tr></thead><tbody>${rows.map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td>${r.ns}</td>`}${r.cells.map((x, i) => html`<td class=${/^(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Error|Failed|Pending|Degraded|OutOfSync|NotReady|Lost)$/.test(x) || /^(\d+)\/(\d+)$/.test(x) && x.split('/')[0] !== x.split('/')[1] ? 'bad' : ''}>${i === 0 ? html`<a href=${link(...base, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
     ${t?.more > 0 && html`<p class="aside">${t.more} more are not shown.</p>`}<${Command} text=${kubectl(c, 'get', base[2], ...(kind.namespaced ? ['-A'] : []))} />`
 }
+/** The kinds worth finding fast, sorted by what they are for. Every group is one line, every kind a stop with its count. */
+const GROUPS = [
+  ['Workloads', '--l0', ['Pod', 'Deployment', 'StatefulSet', 'DaemonSet', 'ReplicaSet', 'Job', 'CronJob', 'HorizontalPodAutoscaler']],
+  ['Network', '--l1', ['Ingress', 'Service', 'NetworkPolicy', 'Gateway', 'HTTPRoute', 'IngressClass']],
+  ['Configuration', '--l2', ['ConfigMap', 'Secret', 'ResourceQuota', 'LimitRange']],
+  ['Storage', '--l4', ['PersistentVolumeClaim', 'PersistentVolume', 'StorageClass', 'VolumeSnapshot']],
+  ['Access', '--l3', ['ServiceAccount', 'Role', 'RoleBinding', 'ClusterRole', 'ClusterRoleBinding']],
+  ['Cluster', '--l5', ['Node', 'Namespace', 'Event', 'CustomResourceDefinition', 'PriorityClass']],
+]
+const SHORT = { HorizontalPodAutoscaler: 'Autoscaler', PersistentVolumeClaim: 'Volume claim', PersistentVolume: 'Volume', CustomResourceDefinition: 'Custom kinds', ClusterRoleBinding: 'Cluster role binding', ClusterRole: 'Cluster role', RoleBinding: 'Role binding', ServiceAccount: 'Service account', StorageClass: 'Storage class', PriorityClass: 'Priority class', IngressClass: 'Ingress class', NetworkPolicy: 'Network policy', ResourceQuota: 'Resource quota', LimitRange: 'Limit range', VolumeSnapshot: 'Snapshot' }
+const idOf = (k) => k.group ? `${k.plural}.${k.group}` : k.plural
+const builtin = (k) => !k.group.includes('.') || k.group.endsWith('.k8s.io')
+function sorted(kinds) {
+  const seen = new Set()
+  const groups = GROUPS.map(([name, color, list]) => ({ name, color, kinds: list.map((n) => kinds.find((k) => k.kind === n && builtin(k) && k.group !== 'events.k8s.io')).filter(Boolean) }))
+  groups.forEach((g) => g.kinds.forEach((k) => seen.add(idOf(k))))
+  const rest = kinds.filter((k) => !seen.has(idOf(k)))
+  return { groups: groups.filter((g) => g.kinds.length), addons: rest.filter((k) => !builtin(k)), rare: rest.filter(builtin) }
+}
+function Board({ c, groups, counts }) {
+  return html`<div class="board">${groups.map((g) => html`<section key=${g.name} style=${{ '--c': `var(${g.color})` }}><h3>${g.name}</h3><ul>${g.kinds.map((k) => { const n = counts?.[idOf(k)]; return html`<li key=${idOf(k)} class=${n === 0 ? 'none' : ''}><a href=${link(c.id, 'all', idOf(k))} title=${(KNOWN.find(([x]) => x === k.kind) || [])[1] || k.group}><span class="ring"></span><span>${SHORT[k.kind] || k.kind}</span><b>${n ?? ''}</b></a></li>` })}</ul></section>`)}</div>`
+}
 function Everything({ c, m, rest }) {
-  const [kinds, error] = usePoll(`/c/${c.id}/kinds`, 0), [find, set] = useState('')
-  const [helm] = usePoll(`/c/${c.id}/helm`, 0)
+  const [kinds, error] = usePoll(`/c/${c.id}/kinds`, 0), [find, set] = useState(''), [more, show] = useState(false)
+  const [helm] = usePoll(`/c/${c.id}/helm`, 0), [counts] = usePoll(`/c/${c.id}/counts`, 30000)
   if (error) return html`<${Note} title="The kinds could not be read">${error}<//>`
-  if (!kinds) return html`<${Wait}>Asking the cluster what it knows<//>`
-  if (rest[0]) { const k = kinds.find((k) => (k.group ? `${k.plural}.${k.group}` : k.plural) === rest[0]); return k ? html`<${Table} key=${rest[0]} c=${c} kind=${k} rest=${rest.slice(1)} />` : html`<${Note} title="This cluster does not know that kind" />` }
-  const to = (k) => link(c.id, 'all', k.group ? `${k.plural}.${k.group}` : k.plural)
-  const hit = (k) => !find || (k.kind + k.group).toLowerCase().includes(find.toLowerCase())
-  const builtin = (k) => !k.group.includes('.') || k.group.endsWith('.k8s.io')
-  const known = KNOWN.map(([n, text]) => { const k = kinds.find((k) => k.kind === n && builtin(k)); return k && { ...k, text } }).filter((k) => k && hit(k))
-  const other = kinds.filter((k) => hit(k) && !known.some((x) => x.kind === k.kind && x.group === k.group)).sort((a, b) => builtin(a) - builtin(b) || a.group.localeCompare(b.group) || a.kind.localeCompare(b.kind))
-  return html`<div class="bar"><h2>Everything in ${c.name}</h2><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Find a kind" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find a kind" /></label></div>
-    <ul class="known">${known.map((k) => html`<li key=${k.kind}><a href=${to(k)}><b>${k.kind}</b><span>${k.text}</span></a></li>`)}</ul>
-    ${other.length > 0 && html`<h2>Rarely needed</h2><ul class="other">${other.map((k) => html`<li key=${k.group + k.kind}><a href=${to(k)}><b>${k.kind}</b><small>${k.group || 'core'}</small></a></li>`)}</ul>`}
-    ${helm?.length > 0 && !find && html`<h2>Installed with Helm</h2><ul class="disks">${helm.map((h) => html`<li key=${h.ns + h.name}><span><b>${h.name}</b><small>${h.chart} ${h.version} in ${h.ns}, ${h.status}</small></span><span class="num">Revision ${h.revision}</span></li>`)}</ul>`}
-    ${m.events.length > 0 && !find && html`<h2>Latest warnings</h2><ul class="events">${m.events.slice(0, 15).map((e, i) => html`<li key=${i}><b>${e.name}</b><span>${e.message}</span><small>${e.reason}, ${ago(e.at)} ago${e.count > 1 ? `, ${e.count} times` : ''}</small></li>`)}</ul>`}`
+  if (!kinds) return html`<${Wait}>Asking the cluster what it has<//>`
+  const { groups, addons, rare } = sorted(kinds)
+  if (rest[0]) {
+    const k = kinds.find((k) => idOf(k) === rest[0]); if (!k) return html`<${Note} title="This cluster does not know that kind" />`
+    const near = groups.find((g) => g.kinds.includes(k)) || { name: 'Add-ons', color: '--l6', kinds: addons.includes(k) ? addons.slice(0, 10) : [k] }
+    return html`<nav class="near" aria-label=${near.name} style=${{ '--c': `var(${near.color})` }}><a class="up" href=${link(c.id, 'all')}><${Icon} name="back" size="18" />All</a>${near.kinds.map((x) => html`<a key=${idOf(x)} href=${link(c.id, 'all', idOf(x))} aria-current=${x === k ? 'page' : null}>${SHORT[x.kind] || x.kind}<b>${counts?.[idOf(x)] ?? ''}</b></a>`)}</nav><${Table} key=${rest[0]} c=${c} kind=${k} rest=${rest.slice(1)} />`
+  }
+  const word = find.trim().toLowerCase(), fits = (...w) => w.join(' ').toLowerCase().includes(word)
+  const used = addons.filter((k) => counts?.[idOf(k)] > 0).sort((a, b) => counts[idOf(b)] - counts[idOf(a)])
+  const board = used.length ? [...groups, { name: 'Add-ons', color: '--l6', kinds: used.slice(0, 8) }] : groups
+  const hidden = [...rare, ...addons.filter((k) => !used.slice(0, 8).includes(k))]
+  const at = (plural, ns, name) => link(c.id, 'all', plural, ns, name)
+  const found = !word ? [] : [
+    ...kinds.filter((k) => fits(k.kind, SHORT[k.kind] || '')).map((k) => [k.kind, 'All of them', link(c.id, 'all', idOf(k))]),
+    ...m.lines.filter((l) => fits(l.name, l.ns)).map((l) => [l.name, `${l.kind} in ${l.ns}`, link(c.id, 'map', l.id)]),
+    ...m.lines.flatMap((l) => l.pods.filter((p) => fits(p.name)).map((p) => [p.name, `Pod in ${l.ns}`, at('pods', l.ns, p.name)])),
+    ...m.lines.flatMap((l) => l.doors.filter((d) => fits(d.host, d.name)).map((d) => [d.host || d.name, `${d.via} in ${l.ns}`, link(c.id, 'map', l.id)])),
+    ...m.disks.filter((d) => fits(d.name)).map((d) => [d.name, `Volume claim in ${d.ns}`, at('persistentvolumeclaims', d.ns, d.name)]),
+  ]
+  return html`<div class="bar first"><label class="find big"><${Icon} name="search" size="20" /><input type="search" placeholder="Find a pod, an app, an address, a volume" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find anything" /></label></div>
+    ${word ? (found.length ? html`<ul class="found">${found.slice(0, 40).map(([n, t, to], i) => html`<li key=${i}><a href=${to}><b>${n}</b><small>${t}</small></a></li>`)}</ul>${found.length > 40 && html`<p class="aside">${found.length - 40} more. Type a longer word.</p>`}` : html`<${Note} title="Nothing found">Try a shorter word.<//>`)
+    : html`<${Board} c=${c} groups=${board} counts=${counts} />
+      ${hidden.length > 0 && html`<button class="text" aria-expanded=${more} onClick=${() => show(!more)}>${more ? 'Hide the rare kinds' : `Show ${hidden.length} rare kinds`}</button>${more && html`<p class="rare">${hidden.map((k) => html`<a key=${idOf(k)} href=${link(c.id, 'all', idOf(k))} title=${k.group}>${k.kind}${counts?.[idOf(k)] ? html`<b>${counts[idOf(k)]}</b>` : ''}</a>`)}</p>`}`}
+      <div class="pair">
+        ${helm?.length > 0 && html`<section><h2>Installed with Helm</h2><table><thead><tr><th>Release</th><th>Version</th><th>Namespace</th><th>Status</th></tr></thead><tbody>${helm.map((h) => html`<tr key=${h.ns + h.name}><td><b>${h.name}</b></td><td>${h.version}</td><td>${h.ns}</td><td class=${h.status === 'deployed' ? '' : 'bad'}>${h.status}</td></tr>`)}</tbody></table></section>`}
+        ${m.events.length > 0 && html`<section><h2>Latest warnings</h2><table class="warns"><thead><tr><th>When</th><th>Object</th><th>What happened</th><th>Times</th></tr></thead><tbody>${m.events.slice(0, 10).map((e, i) => html`<tr key=${i}><td>${ago(e.at)}</td><td><b title=${e.name}>${e.name}</b></td><td title=${e.message}>${e.message}</td><td>${e.count || 1}</td></tr>`)}</tbody></table></section>`}
+      </div>`}`
 }
 
 function Cluster({ c, r, refreshList }) {
@@ -138,7 +175,7 @@ function Cluster({ c, r, refreshList }) {
   const l = open && m?.lines.find((l) => l.id === r.rest[0])
   if (c.phase === 'connecting') return html`<${Wait}>Connecting to ${c.name}${c.via === 'ssh' ? ' over SSH' : ''}<//>`
   if (c.phase === 'error') return html`<${Broken} c=${c} refresh=${refreshList} />`
-  if (!m) return error ? html`<${Note} title="The cluster could not be read">${error}<//>` : html`<${Wait}>Drawing the map of ${c.name}<//>`
+  if (!m) return error ? html`<${Note} title="The cluster could not be read">${error}<//>` : html`<${Wait}>Reading ${c.name}<//>`
   const cc = { ...c, provider: m.provider && CLOUD[m.provider] ? m.provider : c.provider }
   return html`${error && html`<p class="why">${error}</p>`}
     ${r.tab === 'jobs' ? html`<${Jobs} c=${cc} m=${m} refresh=${refresh} />` : r.tab === 'machines' ? html`<${Machines} c=${cc} m=${m} />` : r.tab === 'all' ? html`<${Everything} c=${cc} m=${m} rest=${r.rest} />` : html`<${MapView} c=${cc} m=${m} refresh=${refresh} />`}
@@ -150,9 +187,9 @@ function App() {
   useEffect(() => { const f = () => set(route()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, [])
   const list = d?.clusters || []
   const adding = r.cluster === 'add'
-  const c = adding ? null : list.find((x) => x.id === r.cluster) || list.find((x) => x.phase === 'ready') || list[0]
+  const c = adding ? null : r.cluster === 'demo' ? DEMO : list.find((x) => x.id === r.cluster) || list.find((x) => x.phase === 'ready') || list[0]
   const tab = PAGES.some(([k]) => k === r.tab) ? r.tab : 'map'
-  useEffect(() => { document.title = c ? `${c.name} on Switchyard` : 'Switchyard'; document.body.classList.toggle('detailed', tab === 'map' && !!r.rest[0]) }, [c?.name, tab, r.rest[0]])
+  useEffect(() => { document.title = c ? `${c.name} on Yard` : 'Yard'; document.body.classList.toggle('detailed', tab === 'map' && !!r.rest[0]) }, [c?.name, tab, r.rest[0]])
   useEffect(() => { scrollTo(0, 0) }, [c?.id, tab, r.tab === 'all' && r.rest.join('/')])
   if (!d) return html`<main>${error ? html`<${Note} title="No connection">${error}<//>` : html`<${Wait}>Starting<//>`}</main>`
   return html`<header class="top"><${Switcher} list=${list} c=${c} />${c?.phase === 'ready' && html`<nav class="pages" aria-label="Pages">${PAGES.map(([k, w, i]) => html`<a key=${k} href=${link(c.id, k)} aria-current=${k === tab ? 'page' : null}><${Icon} name=${i} size="22" /><span>${w}</span></a>`)}</nav><${Lock} c=${c} refresh=${refresh} />`}</header>
