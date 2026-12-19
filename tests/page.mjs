@@ -85,6 +85,12 @@ const tests = {
     await p.goto(`${BASE}/#/demo/map/${encodeURIComponent('payments/Deployment/checkout')}/logs`); await p.locator('.out .bad').first().waitFor()
     assert.deepEqual(asked, [])
   },
+  async 'a page that is open during an update loads the new one'() {
+    const p = await open('about:blank'); let id = 'old', loads = 0
+    await p.route('**/api/clusters', async (r) => { const a = await r.fetch(); await r.fulfill({ response: a, json: { ...(await a.json()), page: id } }) })
+    p.on('load', () => loads++); await p.goto(`${BASE}/#/${ID}`); await p.getByText('checkout is down').waitFor(); await p.waitForTimeout(4500); assert.equal(loads, 1)
+    id = 'new'; await until('a reload', () => loads === 2, 9000); await p.getByText('checkout is down').waitFor(); await p.waitForTimeout(4500); assert.equal(loads, 2)
+  },
   async 'the resources are counted and found'() {
     const p = await open(`${BASE}/#/${ID}/all`); const n = kubectl('get', 'deploy', '-A', '-o', 'name').split('\n').length
     await p.locator('.board a', { hasText: 'Deployment' }).locator('b', { hasText: String(n) }).waitFor()

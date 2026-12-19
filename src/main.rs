@@ -27,6 +27,19 @@ use std::{collections::HashMap, convert::Infallible, sync::Arc};
 #[folder = "web/"]
 struct Web;
 
+/// Changes whenever a file of the page changes, so a page that stayed open through an update knows that it is old.
+fn page_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut files: Vec<_> = Web::iter().collect();
+        files.sort();
+        let mut h = DefaultHasher::new();
+        for f in files { if let Some(d) = Web::get(&f) { (f, d.metadata.sha256_hash()).hash(&mut h) } }
+        format!("{:x}", h.finish())
+    })
+}
+
 const HELP: &str = include_str!("help.txt");
 
 type App = State<Arc<Registry>>;
@@ -65,13 +78,13 @@ async fn guard(h: HeaderMap, r: Request, next: Next) -> Response {
 async fn page(r: Request) -> Response {
     let p = match r.uri().path().trim_start_matches('/') { "" => "index.html", p => p };
     let Some(f) = Web::get(p) else { return (StatusCode::NOT_FOUND, "Not found").into_response() };
-    let keep = if ["fonts/", "icons/", "vendor/"].iter().any(|d| p.starts_with(d)) { "max-age=86400" } else { "no-cache" };
+    let keep = if ["fonts/", "vendor/"].iter().any(|d| p.starts_with(d)) { "max-age=86400" } else { "no-cache" };
     ([(header::CONTENT_TYPE, mime_guess::from_path(p).first_or_octet_stream().to_string()), (header::CACHE_CONTROL, keep.into())], Body::from(f.data.into_owned())).into_response()
 }
 
 async fn clusters(State(r): App) -> Out {
     r.sync()?;
-    Ok(Json(json!({ "clusters": r.all().iter().map(|c| c.json()).collect::<Vec<_>>() })))
+    Ok(Json(json!({ "page": page_id(), "clusters": r.all().iter().map(|c| c.json()).collect::<Vec<_>>() })))
 }
 /// One small answer for a phone or a widget: every cluster with its counts and its problems, nothing else.
 async fn summary(State(r): App) -> Out {

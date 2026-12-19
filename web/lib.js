@@ -112,7 +112,7 @@ const TECH = [[/postgres|pgvector|timescale|cnpg|pgbouncer/, 'postgresql'], [/re
 const DARK = ['ghost', 'rust', 'apachekafka', 'sentry', 'vault'] // black marks, turned light on a dark ground
 export const tech = (l) => { const s = (l.images || []).join(' ').toLowerCase(); return (TECH.find(([r]) => r.test(s)) || [])[1] }
 export const Logo = ({ name, size = 28 }) => name
-  ? html`<img class=${'logo' + (DARK.includes(name) ? ' flip' : '')} src=${`/icons/${name}.svg`} width=${size} height=${size} alt="" loading="lazy" />`
+  ? html`<img class=${'logo' + (DARK.includes(name) ? ' flip' : '')} src=${`/icons/${name}.svg?2`} width=${size} height=${size} alt="" loading="lazy" />`
   : html`<svg class="logo plain" width=${size} height=${size} viewBox="0 0 28 28" aria-hidden="true"><path d="M14 3 24 8.5v11L14 25 4 19.500v-11zM4 8.500l10 5.500 10-5.500M14 14v11" /></svg>`
 export const CLOUD = { aws: 'aws', gcp: 'gcp', azure: 'azure', digitalocean: 'digitalocean', hetzner: 'hetzner', docker: 'docker', k3s: 'k3s', rancher: 'rancher', kubernetes: 'kubernetes' }
 export const CLOUD_NAME = { aws: 'Amazon EKS', gcp: 'Google GKE', azure: 'Azure AKS', digitalocean: 'DigitalOcean', hetzner: 'Hetzner', docker: 'Docker Desktop', k3s: 'k3s', rancher: 'RKE2', kubernetes: 'Kubernetes' }

@@ -185,6 +185,9 @@ function Cluster({ c, r, refreshList }) {
 function App() {
   const [r, set] = useState(route()), [d, error, refresh] = usePoll('/clusters', 4000)
   useEffect(() => { const f = () => set(route()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f) }, [])
+  const first = useRef('')
+  // Yard was updated while this page was open: load the new page, unless somebody is typing in it.
+  useEffect(() => { if (!d?.page) return; first.current ||= d.page; if (first.current !== d.page && !document.querySelector('.term, textarea')) location.reload() }, [d])
   const list = d?.clusters || []
   const adding = r.cluster === 'add'
   const c = adding ? null : r.cluster === 'demo' ? DEMO : list.find((x) => x.id === r.cluster) || list.find((x) => x.phase === 'ready') || list[0]
