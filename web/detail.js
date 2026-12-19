@@ -69,7 +69,7 @@ function Route({ c, l, refresh, setAsk }) {
 }
 export const Meter = ({ used, size }) => { const p = size ? Math.min(100, used / size * 100) : 0; return html`<span class=${'meter' + (p > 85 ? ' high' : '')} role="img" aria-label=${Math.round(p) + '% used'}><i style=${{ transform: `scaleX(${p / 100})` }}></i></span>` }
 
-export function Logs({ c, ns, pods, cmd }) {
+export function Logs({ c, ns, pods, cmd, brief }) {
   const box = useRef(), lines = useRef([]), needle = useRef('')
   const [pod, pick] = useState('*'), [container, choose] = useState(''), [previous, back] = useState(false), [state, set] = useState('Connecting'), [follow, setFollow] = useState(true), [find, search] = useState(''), [since, reach] = useState('')
   const stick = useRef(true)
@@ -92,7 +92,7 @@ export function Logs({ c, ns, pods, cmd }) {
     if (!which) return
     box.current.replaceChildren(); set('Connecting'); let wait = [], frame = 0
     const flush = () => { frame = 0; const f = document.createDocumentFragment(); wait.forEach((e) => f.append(add(e))); wait = []; const b = box.current; if (!b) return; b.append(f); while (b.childElementCount > 4000) b.firstChild.remove(); if (stick.current) b.scrollTop = b.scrollHeight }
-    const es = c.id === 'demo' ? demoLogs(which.split(',')) : new EventSource(`/api/c/${c.id}/logs?` + query({ ns, pods: which, container: inside, previous: previous || '', since: previous ? '' : since, tail: since ? 5000 : '' }))
+    const es = c.id === 'demo' ? demoLogs(which.split(',')) : new EventSource(`/api/c/${c.id}/logs?` + query({ ns, pods: which, container: inside, previous: previous || '', since: previous ? '' : since, tail: since ? 5000 : brief ? 40 : '' }))
     es.onopen = () => set('Live')
     es.onmessage = (e) => { wait.push(JSON.parse(e.data)); if (!frame) frame = requestAnimationFrame(flush) }
     es.addEventListener('end', () => { es.close(); setTimeout(() => set(box.current?.childElementCount ? 'Ended' : 'It wrote nothing.'), 120) })
@@ -108,15 +108,15 @@ export function Logs({ c, ns, pods, cmd }) {
   }
   if (!pods.length) return html`<${Note} title="No logs">No copy is running, so nobody writes.<//>`
   return html`<div class="logs">
-    <div class="bar"><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Only lines with" value=${find} onInput=${(e) => search(e.target.value)} aria-label="Filter the logs" /></label>
+    ${!brief && html`<div class="bar"><label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Only lines with" value=${find} onInput=${(e) => search(e.target.value)} aria-label="Filter the logs" /></label>
       ${pods.length > 1 && html`<select aria-label="Copy" value=${pod} onChange=${(e) => pick(e.target.value)}><option value="*">All copies</option>${pods.map((p) => html`<option value=${p.name}>${p.name}</option>`)}</select>`}
       ${names.length > 1 && html`<select aria-label="Container" value=${inside} onChange=${(e) => choose(e.target.value)}>${names.map((n) => html`<option key=${n} value=${n} selected=${n === inside}>${n}${chosen.init?.includes(n) ? ' (runs first)' : ''}</option>`)}</select>`}
       ${!previous && html`<select aria-label="Time" value=${since} onChange=${(e) => reach(e.target.value)}>${[['', 'Last 300 lines'], ['600', '10 minutes'], ['3600', '1 hour'], ['86400', '1 day']].map(([v, w]) => html`<option key=${v} value=${v}>${w}</option>`)}</select>`}
-      ${(previous || pods.some((p) => p.restarts)) && html`<label class="switch"><input type="checkbox" checked=${previous} onChange=${() => back(!previous)} /><i></i><span>Before the crash</span></label>`}</div>
+      ${(previous || pods.some((p) => p.restarts)) && html`<label class="switch"><input type="checkbox" checked=${previous} onChange=${() => back(!previous)} /><i></i><span>Before the crash</span></label>`}</div>`}
     <div class="sheet"><div class="out" ref=${box} onScroll=${scrolled} tabindex="0" role="log" aria-label="Logs"></div>
       ${!follow && html`<button class="main float" onClick=${() => { stick.current = true; box.current.scrollTop = box.current.scrollHeight }}>Back to the newest</button>`}</div>
-    <div class="row between"><p class="aside" role="status">${state}</p><button class="text" onClick=${keep}>Save as a file</button></div>
-    <${Command} text=${cmd || kubectl(c, 'logs', chosen.name, '-n', ns, ...(inside ? ['-c', inside] : []), previous ? '--previous' : '-f', ...(since && !previous ? [`--since=${since}s`] : []))} />
+    ${brief ? html`<p class="aside" role="status">${state}</p>` : html`<div class="row between"><p class="aside" role="status">${state}</p><button class="text" onClick=${keep}>Save as a file</button></div>
+    <${Command} text=${cmd || kubectl(c, 'logs', chosen.name, '-n', ns, ...(inside ? ['-c', inside] : []), previous ? '--previous' : '-f', ...(since && !previous ? [`--since=${since}s`] : []))} />`}
   </div>`
 }
 
@@ -182,12 +182,12 @@ function Settings({ c, l, setAsk }) {
 export const Facts = ({ list }) => html`<dl class="facts">${list.map(([k, v]) => html`<dt>${k}</dt><dd>${v}</dd>`)}</dl>`
 
 /** What Kubernetes said about these objects. */
-export function Events({ c, ns, names }) {
+export function Events({ c, ns, names, most = 100 }) {
   const [list, error] = usePoll(`/c/${c.id}/events?` + query({ ns, names: names.join(',') }), 6000)
   if (error && !list) return html`<p class="why">${error}</p>`
   if (!list) return html`<${Wait}>Reading<//>`
   if (!list.length) return html`<${Note} title="No events">Kubernetes keeps them for about an hour, and nothing happened since then.<//>`
-  return html`<ol class="events">${list.map((e) => html`<li key=${e.name + e.reason + e.message}><small>${ago(e.at)} ago${e.count > 1 ? `, ${count(e.count, 'time')}` : ''}</small><span><b class=${e.type === 'Warning' ? 'bad' : ''}>${e.reason}</b> ${e.message}${names.length > 1 && html`<small>${e.kind} ${e.name}</small>`}</span></li>`)}</ol>`
+  return html`<ol class="events">${list.slice(0, most).map((e) => html`<li key=${e.name + e.reason + e.message}><small>${ago(e.at)} ago${e.count > 1 ? `, ${count(e.count, 'time')}` : ''}</small><span><b class=${e.type === 'Warning' ? 'bad' : ''}>${e.reason}</b> ${e.message}${names.length > 1 && html`<small>${e.kind} ${e.name}</small>`}</span></li>`)}</ol>`
 }
 
 const probe = (p) => p && `${p.httpGet ? `asks ${p.httpGet.path || '/'} on port ${p.httpGet.port}` : p.tcpSocket ? `opens port ${p.tcpSocket.port}` : p.grpc ? `asks gRPC on port ${p.grpc.port}` : `runs ${(p.exec?.command || []).join(' ')}`}, every ${p.periodSeconds || 10} s, ${p.failureThreshold || 3} misses allowed`

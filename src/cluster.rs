@@ -1,4 +1,5 @@
 //! The clusters: where they are, the SSH tunnel to each one, and the Kubernetes client that talks through it.
+use crate::store::Store;
 use anyhow::{Context, Result, anyhow, bail};
 use kube::{Client, Config, config::{KubeConfigOptions, Kubeconfig}};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,9 @@ pub struct Def {
     pub kubeconfig_command: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub context: String,
+    /// The namespaces to read when the sign-in may not read the whole cluster. Empty: the ones its kubeconfig names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub namespaces: Vec<String>,
     /// Changes are refused until the user unlocks the cluster.
     pub unlocked: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -39,13 +43,14 @@ pub struct Def {
 }
 
 #[derive(Default)]
-struct Link { phase: &'static str, error: String, version: String, client: Option<Client> }
+struct Link { phase: &'static str, error: String, version: String, client: Option<Client>, home: Vec<String> }
 
 type Sample = (u64, HashMap<String, (f64, f64)>);
 pub struct Cluster {
     def: RwLock<Def>,
     link: RwLock<Link>,
     wake: Notify,
+    store: Mutex<Option<Arc<Store>>>,
     pub cache: Mutex<HashMap<String, (Instant, Value)>>,
     pub forwards: Mutex<BTreeMap<u16, crate::forward::Forward>>,
     /// Load of the last three hours, one figure a minute. Only in memory.
@@ -61,7 +66,7 @@ impl Drop for Cluster { fn drop(&mut self) { if let Some(t) = self.task.lock().u
 
 impl Cluster {
     fn start(def: Def) -> Arc<Self> {
-        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), cache: Default::default(), forwards: Default::default(), load: Default::default(), password: Default::default(), used: Mutex::new(Instant::now()), task: Default::default() });
+        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), store: Default::default(), cache: Default::default(), forwards: Default::default(), load: Default::default(), password: Default::default(), used: Mutex::new(Instant::now()), task: Default::default() });
         let weak = Arc::downgrade(&c);
         *c.task.lock().unwrap() = Some(tokio::spawn(async move {
             let mut wait = 2;
@@ -71,7 +76,7 @@ impl Cluster {
                 let password = c.password.lock().unwrap().clone();
                 let outcome = connect(&def, &password).await;
                 let mut tunnel = match outcome {
-                    Ok((client, version, tunnel)) => { wait = 2; *c.link.write().unwrap() = Link { phase: "ready", error: String::new(), version, client: Some(client) }; tunnel }
+                    Ok((client, version, home, tunnel)) => { wait = 2; *c.link.write().unwrap() = Link { phase: "ready", error: String::new(), version, client: Some(client), home }; tunnel }
                     Err(e) => {
                         *c.link.write().unwrap() = Link { phase: "error", error: format!("{e:#}"), ..Default::default() };
                         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(wait)) => {}, _ = c.wake.notified() => { c.link.write().unwrap().phase = "connecting"; } }
@@ -92,10 +97,13 @@ impl Cluster {
                             match tokio::time::timeout(Duration::from_secs(8), client.apiserver_version()).await { Ok(Ok(_)) => misses = 0, _ => misses += 1 }
                             if misses >= 2 { break }
                             turn += 1;
+                            // Nobody has looked for a while: the cluster need not report its changes any more.
+                            if c.store.lock().unwrap().as_ref().is_some_and(|s| s.idle()) { c.unfollow() }
                             if turn.is_multiple_of(4) { c.measure().await }
                         }
                     }
                 }
+                c.unfollow();
                 c.cache.lock().unwrap().clear();
                 *c.link.write().unwrap() = Link { phase: "connecting", ..Default::default() };
             }
@@ -109,6 +117,14 @@ impl Cluster {
         let l = self.link.read().unwrap();
         l.client.clone().ok_or_else(|| if l.error.is_empty() { anyhow!("Still connecting to this cluster.") } else { anyhow!("{}", l.error) })
     }
+    /// The live picture of the cluster; starts when somebody looks.
+    pub fn store(&self) -> Result<Arc<Store>> {
+        let (client, spaces) = (self.client()?, self.spaces());
+        Ok(self.store.lock().unwrap().get_or_insert_with(|| Store::start(client, spaces)).clone())
+    }
+    fn unfollow(&self) { *self.store.lock().unwrap() = None }
+    /// The namespaces to fall back to when the whole cluster is out of reach.
+    pub fn spaces(&self) -> Vec<String> { let d = self.def.read().unwrap(); if d.namespaces.is_empty() { self.link.read().unwrap().home.clone() } else { d.namespaces.clone() } }
     /// A client for a change: refused while the cluster is locked.
     pub fn writer(&self) -> Result<Client> {
         if !self.unlocked() { bail!("This cluster is locked. Unlock it first to change something.") }
@@ -118,10 +134,9 @@ impl Cluster {
     pub fn touch(&self) { *self.used.lock().unwrap() = Instant::now() }
     fn unlocked(&self) -> bool { self.def.read().unwrap().unlocked && self.used.lock().unwrap().elapsed() < Duration::from_secs(3600) }
     /// After a change: the next look at the map asks the cluster again.
-    pub fn forget(&self) { let mut c = self.cache.lock().unwrap(); c.remove("map"); c.remove("counts"); }
-    async fn measure(&self) {
-        let Ok(client) = self.client() else { return };
-        let Ok(now) = tokio::time::timeout(Duration::from_secs(10), crate::map::usage(&client)).await else { return };
+    pub fn forget(&self) { let mut c = self.cache.lock().unwrap(); c.retain(|k, _| k != "map" && k != "counts" && !k.starts_with("table:")) }
+    async fn measure(self: &Arc<Self>) {
+        let now = crate::map::usage(self).await;
         if now.is_empty() { return }
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let mut l = self.load.lock().unwrap();
@@ -142,7 +157,7 @@ impl Cluster {
         let (d, l) = (self.def(), self.link.read().unwrap());
         let forwards: Vec<Value> = self.forwards.lock().unwrap().values().map(|f| f.json()).collect();
         json!({ "id": d.id, "name": d.name, "group": d.group, "icon": crate::servers::picture(&d.server), "via": if d.ssh.is_empty() { "kubeconfig" } else { "ssh" }, "host": d.ssh.rsplit('@').next().unwrap_or(""), "context": d.context,
-            "unlocked": self.unlocked(), "phase": l.phase, "error": l.error, "version": l.version, "provider": provider(&l.version, &d), "forwards": forwards })
+            "unlocked": self.unlocked(), "namespaces": d.namespaces, "phase": l.phase, "error": l.error, "version": l.version, "provider": provider(&l.version, &d), "forwards": forwards })
     }
 }
 
@@ -192,7 +207,11 @@ impl Registry {
                 Some(c) => {
                     let old = c.def();
                     let moved = (&old.ssh, &old.ssh_port, &old.ssh_key, &old.ssh_opts, &old.kubeconfig_command, &old.context) != (&d.ssh, &d.ssh_port, &d.ssh_key, &d.ssh_opts, &d.kubeconfig_command, &d.context);
-                    if moved { map.insert(d.id.clone(), Cluster::start(d)); } else { *c.def.write().unwrap() = d; }
+                    if moved { map.insert(d.id.clone(), Cluster::start(d)); } else {
+                        let other = old.namespaces != d.namespaces;
+                        *c.def.write().unwrap() = d;
+                        if other { c.unfollow(); c.cache.lock().unwrap().clear() }
+                    }
                 }
                 None => { map.insert(d.id.clone(), Cluster::start(d)); }
             }
@@ -252,15 +271,24 @@ fn short_context(c: &str) -> String {
     if c == "docker-desktop" { "Docker Desktop".into() } else if c.starts_with("arn:") { c.rsplit('/').next().unwrap_or(c).into() } else if c.starts_with("gke_") { c.rsplit('_').next().unwrap_or(c).into() } else { c.into() }
 }
 
-async fn connect(d: &Def, password: &str) -> Result<(Client, String, Option<Tunnel>)> {
+async fn connect(d: &Def, password: &str) -> Result<(Client, String, Vec<String>, Option<Tunnel>)> {
     let (mut kc, tunnel) = if d.ssh.is_empty() { (Kubeconfig::read().context("The kubeconfig of this computer could not be read")?, None) } else { let (k, t) = open_tunnel(d, password).await?; (k, Some(t)) };
     let context = if d.context.is_empty() { kc.current_context.take() } else { Some(d.context.clone()) };
+    let home = homes(&kc, context.as_deref().unwrap_or(""));
     let mut config = Config::from_custom_kubeconfig(kc, &KubeConfigOptions { context, ..Default::default() }).await.context("The kubeconfig could not be used")?;
     config.connect_timeout = Some(Duration::from_secs(8));
     config.read_timeout = None;
     let client = Client::try_from(config)?;
     let v = tokio::time::timeout(Duration::from_secs(15), client.apiserver_version()).await.map_err(|_| anyhow!("The cluster did not answer within 15 seconds."))?.context("The cluster refused the connection")?;
-    Ok((client, v.git_version, tunnel))
+    Ok((client, v.git_version, home, tunnel))
+}
+/// The namespaces a kubeconfig names for this sign-in, in this context or in another one for the same cluster.
+fn homes(kc: &Kubeconfig, context: &str) -> Vec<String> {
+    let of = |name: &str| kc.contexts.iter().find(|c| c.name == name).and_then(|c| c.context.as_ref());
+    let Some(me) = of(context) else { return vec![] };
+    let mut all: Vec<String> = kc.contexts.iter().filter_map(|c| c.context.as_ref()).filter(|c| c.cluster == me.cluster && c.user == me.user).filter_map(|c| c.namespace.clone()).filter(|n| crate::k8s::safe(n).is_ok()).collect();
+    all.sort(); all.dedup();
+    if all.is_empty() { vec!["default".into()] } else { all }
 }
 
 const FIND_KUBECONFIG: &str = "cat /etc/rancher/k3s/k3s.yaml 2>/dev/null || sudo -n cat /etc/rancher/k3s/k3s.yaml 2>/dev/null || cat /etc/rancher/rke2/rke2.yaml 2>/dev/null || cat /etc/kubernetes/admin.conf 2>/dev/null || sudo -n cat /etc/kubernetes/admin.conf 2>/dev/null || cat ~/.kube/config";
@@ -320,6 +348,11 @@ mod tests {
         assert_eq!(slug("Prod Küme #1"), "prod-k-me-1");
         assert_eq!(short_context("arn:aws:eks:eu-west-1:1:cluster/shop"), "shop");
         assert_eq!(short_context("gke_proj_europe-west1_shop"), "shop");
+    }
+    #[test] fn the_kubeconfig_names_the_namespaces_of_a_team() {
+        let kc = Kubeconfig::from_yaml("{contexts: [{name: a, context: {cluster: c, user: u, namespace: shop-prod}}, {name: b, context: {cluster: c, user: u, namespace: shop-dev}}, {name: other, context: {cluster: c, user: x, namespace: hr}}, {name: bare, context: {cluster: d, user: u}}]}").unwrap();
+        assert_eq!(homes(&kc, "a"), ["shop-dev", "shop-prod"]);
+        assert_eq!(homes(&kc, "bare"), ["default"]);
     }
     #[tokio::test] async fn add_refuses_ssh_options() {
         let dir = std::env::temp_dir().join(format!("yard-test-{}", std::process::id()));

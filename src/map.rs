@@ -1,7 +1,9 @@
 //! The map of one cluster: every app as a line from its address to its disk, plus what is wrong and what is open to the internet.
 use crate::{
+    act::Ref,
     cluster::Cluster,
-    k8s::{arr, get, items, quantity, ready, str_at},
+    k8s::{arr, get, quantity, ready, str_at},
+    store::{self, Raw},
 };
 use anyhow::{Result, bail};
 use k8s_openapi::jiff::Timestamp;
@@ -21,12 +23,8 @@ const PRIVATE: [(u64, &str); 12] = [
     (5672, "RabbitMQ"), (15672, "RabbitMQ admin"), (9092, "Kafka"), (11211, "Memcached"), (2379, "etcd"), (6443, "Kubernetes API"),
 ];
 
-/// Parts a cluster may simply not have. Their absence is not worth a word.
-const OPTIONAL: [&str; 7] = ["classes", "podmetrics", "nodemetrics", "traefik", "httproutes", "gateways", "hpas"];
-
-type Raw = HashMap<&'static str, Value>;
 type Pods<'a> = BTreeMap<(String, String, String), Vec<&'a Value>>;
-fn all<'a>(raw: &'a Raw, k: &str) -> impl Iterator<Item = &'a Value> + use<'a> { raw.get(k).into_iter().flat_map(items) }
+fn all<'a>(raw: &'a Raw, k: &str) -> impl Iterator<Item = &'a Value> + use<'a> { raw.get(k).into_iter().flatten().map(|v| &**v) }
 
 pub async fn cached<F: Future<Output = Result<Value>>>(c: &Arc<Cluster>, key: &str, secs: u64, f: F) -> Result<Value> {
     if let Some((t, v)) = c.cache.lock().unwrap().get(key) && t.elapsed() < Duration::from_secs(secs) { return Ok(v.clone()) }
@@ -36,61 +34,55 @@ pub async fn cached<F: Future<Output = Result<Value>>>(c: &Arc<Cluster>, key: &s
 }
 
 pub async fn map(c: &Arc<Cluster>) -> Result<Value> {
-    let client = c.client()?;
-    cached(c, "map", 3, build(c, client)).await
+    c.client()?;
+    cached(c, "map", 1, build(c)).await
 }
 
-async fn build(c: &Arc<Cluster>, cl: Client) -> Result<Value> {
-    let paths: [(&'static str, &str); 20] = [
-        ("pods", "/api/v1/pods"),
-        ("services", "/api/v1/services"),
-        ("nodes", "/api/v1/nodes"),
-        ("pvcs", "/api/v1/persistentvolumeclaims"),
-        ("events", "/api/v1/events?fieldSelector=type%3DWarning&limit=300"),
-        ("namespaces", "/api/v1/namespaces"),
-        ("deployments", "/apis/apps/v1/deployments"),
-        ("statefulsets", "/apis/apps/v1/statefulsets"),
-        ("daemonsets", "/apis/apps/v1/daemonsets"),
-        ("replicasets", "/apis/apps/v1/replicasets"),
-        ("jobs", "/apis/batch/v1/jobs"),
-        ("cronjobs", "/apis/batch/v1/cronjobs"),
-        ("ingresses", "/apis/networking.k8s.io/v1/ingresses"),
-        ("classes", "/apis/networking.k8s.io/v1/ingressclasses"),
-        ("hpas", "/apis/autoscaling/v2/horizontalpodautoscalers"),
-        ("podmetrics", "/apis/metrics.k8s.io/v1beta1/pods"),
-        ("nodemetrics", "/apis/metrics.k8s.io/v1beta1/nodes"),
-        ("traefik", "/apis/traefik.io/v1alpha1/ingressroutes"),
-        ("httproutes", "/apis/gateway.networking.k8s.io/v1/httproutes"),
-        ("gateways", "/apis/gateway.networking.k8s.io/v1/gateways"),
-    ];
-    let got = futures::future::join_all(paths.iter().map(|(k, p)| {
-        let cl = cl.clone();
-        async move { (*k, get(&cl, p).await) }
-    })).await;
-    let (mut raw, mut unread) = (Raw::new(), vec![]);
-    for (k, r) in got {
-        match r {
-            Ok(v) => { raw.insert(k, v); }
-            Err(e) if !OPTIONAL.contains(&k) => unread.push(json!({ "kind": k, "error": e.to_string() })),
-            Err(_) => {}
-        }
+async fn build(c: &Arc<Cluster>) -> Result<Value> {
+    let (mut raw, unread, scoped) = c.store()?.look().await;
+    if !raw.contains_key("pods") && !raw.contains_key("deployments") {
+        let why = unread.first().map(|u| str_at(u, "/error")).unwrap_or("Nothing could be read.");
+        if scoped { return Ok(json!({ "nothing": true, "scoped": c.spaces(), "why": why })) }
+        bail!("{why}")
     }
-    if raw.is_empty() { bail!("{}", unread.first().map(|u| str_at(u, "/error")).unwrap_or("Nothing could be read.")) }
-    let nodes = all(&raw, "nodes").map(|n| str_at(n, "/metadata/name").to_string()).collect();
-    let usage = cached(c, "stats", 45, stats(cl, nodes)).await.unwrap_or_default();
-    let mut m = shape(&raw, &usage);
+    let load = cached(c, "metrics", 20, metrics(c)).await.unwrap_or_default();
+    for k in ["podmetrics", "nodemetrics"] { if let Some(l) = load[k].as_array() { raw.insert(k, l.iter().cloned().map(Arc::new).collect()); } }
+    let nodes = all(&raw, "nodes").filter(|n| ready(n)).map(|n| name(n).to_string()).collect();
+    let mut m = shape(&raw, &disk_use(c, nodes));
     m["unread"] = unread.into();
+    m["scoped"] = if scoped { c.spaces().into() } else { Value::Null };
     m["version"] = c.version().into();
     probe(c, &mut m).await;
     Ok(m)
 }
 
-/// Disk use, from the kubelet of every node. Not every cluster allows it; then the map simply has no figures.
-async fn stats(cl: Client, nodes: Vec<String>) -> Result<Value> {
-    let got = futures::future::join_all(nodes.iter().map(|n| {
+/// What pods and machines use now. A slow metrics-server may not hold up the map.
+async fn metrics(c: &Arc<Cluster>) -> Result<Value> {
+    let ask = |plural: &str| { let r = Ref { group: "metrics.k8s.io".into(), version: "v1beta1".into(), plural: plural.into(), ns: String::new(), name: String::new() }; async move { store::read(c, &r, "", "application/json", 50_000).await.ok().map(|l| l.0) } };
+    let both = async { tokio::join!(ask("pods"), ask("nodes")) };
+    let (pods, nodes) = tokio::time::timeout(Duration::from_secs(6), both).await.unwrap_or_default();
+    Ok(json!({ "podmetrics": pods, "nodemetrics": nodes }))
+}
+
+/// The last known disk use. Asking every machine takes a while and one of them may never answer, so that happens on the side.
+fn disk_use(c: &Arc<Cluster>, nodes: Vec<String>) -> Value {
+    let known = c.cache.lock().unwrap().get("stats").cloned();
+    if known.as_ref().is_none_or(|k| k.0.elapsed() > Duration::from_secs(60)) && let Ok(cl) = c.client() {
+        let old = known.as_ref().map(|k| k.1.clone()).unwrap_or_default();
+        c.cache.lock().unwrap().insert("stats".into(), (Instant::now(), old));
+        let c = Arc::downgrade(c);
+        tokio::spawn(async move { let now = stats(cl, nodes).await; if let Some(c) = c.upgrade() { c.cache.lock().unwrap().insert("stats".into(), (Instant::now(), now)); } });
+    }
+    known.map(|k| k.1).unwrap_or_default()
+}
+
+/// Disk use, from the kubelet of every machine. Not every cluster allows it; then the map simply has no figures.
+async fn stats(cl: Client, nodes: Vec<String>) -> Value {
+    use futures::StreamExt;
+    let got: Vec<(String, Value)> = futures::stream::iter(nodes).map(|n| {
         let cl = cl.clone();
-        async move { (n.clone(), get(&cl, &format!("/api/v1/nodes/{n}/proxy/stats/summary")).await.unwrap_or_default()) }
-    })).await;
+        async move { let v = tokio::time::timeout(Duration::from_secs(6), get(&cl, &format!("/api/v1/nodes/{n}/proxy/stats/summary"))).await; (n, v.ok().and_then(Result::ok).unwrap_or_default()) }
+    }).buffer_unordered(10).collect().await;
     let (mut volumes, mut disks) = (Map::new(), Map::new());
     for (n, s) in got {
         let at = |p: &str| s.pointer(p).cloned().unwrap_or_default();
@@ -104,7 +96,7 @@ async fn stats(cl: Client, nodes: Vec<String>) -> Result<Value> {
         }
         disks.insert(n, json!({ "used": at("/node/fs/usedBytes"), "size": total }));
     }
-    Ok(json!({ "volumes": volumes, "nodes": disks }))
+    json!({ "volumes": volumes, "nodes": disks })
 }
 
 /// Tries the public doors that lead to a database: does this computer get an answer?
@@ -384,7 +376,8 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
     let idle: BTreeSet<&str> = doors.iter().filter(|d| d.idle).map(|d| d.host.as_str()).collect();
     if !idle.is_empty() { alerts.push(json!({ "code": "no-controller", "level": "warn", "count": idle.len() })) }
 
-    let nodes: Vec<Value> = all(raw, "nodes").map(|n| node_json(n, raw, usage, &mut alerts)).collect();
+    let asked = asked(raw);
+    let nodes: Vec<Value> = all(raw, "nodes").map(|n| node_json(n, raw, &asked, usage, &mut alerts)).collect();
     let provider = all(raw, "nodes").find_map(|n| str_at(n, "/spec/providerID").split_once("://")).map(|p| match p.0 { "gce" => "gcp", "hcloud" => "hetzner", "kind" => "docker", p => p }.to_string());
 
     let mut jobs: Vec<Value> = all(raw, "cronjobs").map(|c| {
@@ -409,7 +402,7 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
         d["inUse"] = used.contains(&format!("{}/{}", ns(p), name(p))).into();
         d
     }).collect();
-    json!({ "provider": provider, "nodes": nodes, "lines": lines, "jobs": jobs, "events": events, "alerts": alerts, "disks": disks, "metrics": raw.contains_key("podmetrics") })
+    json!({ "provider": provider, "nodes": nodes, "lines": lines, "jobs": jobs, "events": events, "alerts": alerts, "disks": disks, "namespaces": all(raw, "namespaces").map(name).collect::<Vec<_>>(), "metrics": raw.contains_key("podmetrics") })
 }
 
 /// How full something is, when it is fuller than `from` percent.
@@ -424,22 +417,33 @@ pub fn event_json(e: &Value) -> Value {
 }
 
 /// What every pod and machine uses right now, as ("shop/web-1" or "/machine", cores, bytes).
-pub async fn usage(cl: &Client) -> Vec<(String, f64, f64)> {
-    let (pods, nodes) = tokio::join!(get(cl, "/apis/metrics.k8s.io/v1beta1/pods"), get(cl, "/apis/metrics.k8s.io/v1beta1/nodes"));
+pub async fn usage(c: &Arc<Cluster>) -> Vec<(String, f64, f64)> {
+    let m = cached(c, "metrics", 20, metrics(c)).await.unwrap_or_default();
     let sum = |m: &Value, k: &str| arr(m, "/containers").map(|c| quantity(str_at(c, &format!("/usage/{k}")))).sum::<f64>();
-    let mut out = vec![];
-    for m in pods.iter().flat_map(crate::k8s::items) { out.push((format!("{}/{}", ns(m), name(m)), sum(m, "cpu"), sum(m, "memory"))) }
-    for m in nodes.iter().flat_map(crate::k8s::items) { out.push((format!("/{}", name(m)), quantity(str_at(m, "/usage/cpu")), quantity(str_at(m, "/usage/memory")))) }
+    arr(&m, "/podmetrics").map(|m| (format!("{}/{}", ns(m), name(m)), sum(m, "cpu"), sum(m, "memory")))
+        .chain(arr(&m, "/nodemetrics").map(|m| (format!("/{}", name(m)), quantity(str_at(m, "/usage/cpu")), quantity(str_at(m, "/usage/memory"))))).collect()
+}
+
+/// What the pods of every machine have asked for, as (pods, cores, bytes). The scheduler looks at this and not at the use.
+fn asked(raw: &Raw) -> HashMap<&str, (u64, f64, f64)> {
+    let mut out: HashMap<&str, (u64, f64, f64)> = HashMap::new();
+    for p in all(raw, "pods").filter(|p| !["Succeeded", "Failed"].contains(&str_at(p, "/status/phase"))) {
+        let sum = |k: &str| arr(p, "/spec/containers").map(|c| quantity(str_at(c, &format!("/resources/requests/{k}")))).sum::<f64>();
+        let e = out.entry(str_at(p, "/spec/nodeName")).or_default();
+        *e = (e.0 + 1, e.1 + sum("cpu"), e.2 + sum("memory"));
+    }
     out
 }
 
-fn node_json(n: &Value, raw: &Raw, usage: &Value, alerts: &mut Vec<Value>) -> Value {
+fn node_json(n: &Value, raw: &Raw, asked: &HashMap<&str, (u64, f64, f64)>, usage: &Value, alerts: &mut Vec<Value>) -> Value {
     let id = name(n);
     let load = all(raw, "nodemetrics").find(|m| name(m) == id);
     let on = |t: &str| arr(n, "/status/conditions").any(|c| c["type"] == t && c["status"] == "True");
     let label = |k: &str| n["metadata"]["labels"][k].clone();
     let (mem, total) = (load.map(|m| quantity(str_at(m, "/usage/memory"))), quantity(str_at(n, "/status/capacity/memory")));
     let disk = &usage["nodes"][id];
+    let pool = ["eks.amazonaws.com/nodegroup", "karpenter.sh/nodepool", "cloud.google.com/gke-nodepool", "kubernetes.azure.com/agentpool", "pool"].into_iter().map(label).find(|l| !l.is_null());
+    let have = asked.get(id).copied().unwrap_or_default();
     if !on("Ready") { alerts.push(json!({ "code": "node-down", "level": "down", "node": id })) }
     for p in ["MemoryPressure", "DiskPressure", "PIDPressure"] { if on(p) { alerts.push(json!({ "code": "node-pressure", "level": "warn", "node": id, "what": p })) } }
     if let Some(p) = percent(&disk["used"], &disk["size"], 85.0) { alerts.push(json!({ "code": "node-disk", "level": "warn", "node": id, "percent": p })) }
@@ -449,7 +453,9 @@ fn node_json(n: &Value, raw: &Raw, usage: &Value, alerts: &mut Vec<Value>) -> Va
         "name": id, "ready": on("Ready"), "cordoned": n["spec"]["unschedulable"] == true, "control": !label("node-role.kubernetes.io/control-plane").is_null(),
         "os": n["status"]["nodeInfo"]["osImage"], "kubelet": n["status"]["nodeInfo"]["kubeletVersion"], "machine": label("node.kubernetes.io/instance-type"), "zone": label("topology.kubernetes.io/zone"), "ip": address,
         "cpu": load.map(|m| quantity(str_at(m, "/usage/cpu"))), "cpuTotal": quantity(str_at(n, "/status/capacity/cpu")), "mem": mem, "memTotal": total, "disk": disk,
-        "pods": all(raw, "pods").filter(|p| str_at(p, "/spec/nodeName") == id && str_at(p, "/status/phase") == "Running").count(), "podsMax": quantity(str_at(n, "/status/capacity/pods")),
+        "cpuAsked": have.1, "memAsked": have.2, "cpuFree": quantity(str_at(n, "/status/allocatable/cpu")), "memFree": quantity(str_at(n, "/status/allocatable/memory")),
+        "pool": pool,
+        "pods": have.0, "podsMax": quantity(str_at(n, "/status/capacity/pods")),
         "created": n["metadata"]["creationTimestamp"],
     })
 }
@@ -458,13 +464,15 @@ fn node_json(n: &Value, raw: &Raw, usage: &Value, alerts: &mut Vec<Value>) -> Va
 mod tests {
     use super::*;
 
+    fn raw<const N: usize>(l: [(&'static str, Value); N]) -> Raw { l.into_iter().map(|(k, v)| (k, crate::k8s::items(&v).cloned().map(Arc::new).collect())).collect() }
+
     fn cluster() -> Raw {
         let web = json!({ "name": "web", "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z" });
         let owned = |name: &str, kind: &str, by: &str| json!({ "name": name, "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z", "ownerReferences": [{ "controller": true, "kind": kind, "name": by }] });
         let rule = |host: &str, service: &str, port: u16| json!({ "host": host, "http": { "paths": [{ "path": "/", "backend": { "service": { "name": service, "port": { "number": port } } } }] } });
         let template = json!({ "metadata": { "labels": { "app": "web" } }, "spec": { "containers": [{ "image": "postgres:17", "envFrom": [{ "secretRef": { "name": "db" } }] }], "volumes": [{ "persistentVolumeClaim": { "claimName": "data" } }] } });
         let crash = json!({ "restartCount": 7, "state": { "waiting": { "reason": "CrashLoopBackOff" } }, "lastState": { "terminated": { "reason": "OOMKilled" } } });
-        HashMap::from([
+        raw([
             ("deployments", json!({ "items": [{ "metadata": web, "spec": { "replicas": 2, "template": template }, "status": { "readyReplicas": 1 } }] })),
             ("replicasets", json!({ "items": [{ "metadata": owned("web-1", "Deployment", "web") }] })),
             ("pods", json!({ "items": [{ "metadata": owned("web-1-a", "ReplicaSet", "web-1"), "spec": { "containers": [{ "name": "c" }] }, "status": { "phase": "Running", "containerStatuses": [crash] } }] })),
@@ -488,15 +496,15 @@ mod tests {
     #[test]
     fn one_more_copy_is_no_problem() {
         let pod = json!({ "metadata": owned_pod("web-1-a"), "spec": { "containers": [{ "name": "c" }] }, "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] } });
-        let raw = |status: Value| HashMap::from([
+        let one = |status: Value| raw([
             ("deployments", json!({ "items": [{ "metadata": { "name": "web", "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z" }, "spec": { "replicas": 2, "template": {} }, "status": status }] })),
             ("pods", json!({ "items": [pod.clone()] })), ("classes", json!({ "items": [] })),
             ("ingresses", json!({ "items": [{ "metadata": { "name": "i", "namespace": "shop" }, "spec": { "rules": [{ "host": "a.test" }], "defaultBackend": { "service": { "name": "x" } } } }] })),
         ]);
-        let m = shape(&raw(json!({ "readyReplicas": 1 })), &Value::Null);
+        let m = shape(&one(json!({ "readyReplicas": 1 })), &Value::Null);
         assert_eq!(m["lines"].as_array().unwrap().iter().find(|l| l["name"] == "web").unwrap()["state"], "starting");
         assert!(arr(&m, "/alerts").any(|a| a["code"] == "no-controller"));
-        let m = shape(&raw(json!({ "readyReplicas": 1, "conditions": [{ "type": "ReplicaFailure", "status": "True", "message": "over quota" }] })), &Value::Null);
+        let m = shape(&one(json!({ "readyReplicas": 1, "conditions": [{ "type": "ReplicaFailure", "status": "True", "message": "over quota" }] })), &Value::Null);
         assert!(arr(&m, "/alerts").any(|a| a["reason"] == "ReplicaFailure" && a["message"] == "over quota"));
     }
     fn owned_pod(name: &str) -> Value { json!({ "name": name, "namespace": "shop", "creationTimestamp": "2026-01-01T00:00:00Z", "ownerReferences": [{ "controller": true, "kind": "Deployment", "name": "web" }] }) }

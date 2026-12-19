@@ -1,5 +1,5 @@
 // The map: every app is a line, every Kubernetes object on its way is a station.
-import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, why, STATE, bytes, count, ago } from '/lib.js'
+import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, Space, useSpace, reason, why, STATE, bytes, count, ago } from '/lib.js'
 import { page } from '/object.js'
 
 /** The stations of one app, in the order a visitor passes them. */
@@ -128,34 +128,35 @@ function Problems({ c, list, events }) {
 function Pulse({ c, m, own }) {
   const sum = (k) => m.nodes.some((n) => n[k] != null) ? m.nodes.reduce((a, n) => a + (n[k] || 0), 0) : null
   const want = own.filter((l) => !['off', 'dead'].includes(l.state)), well = want.filter((l) => l.state === 'ok' || l.state === 'starting' && l.ready).length
-  const up = m.nodes.filter((n) => n.ready).length, pods = own.reduce((a, l) => a + l.ready, 0), asked = own.reduce((a, l) => a + l.want, 0)
+  const up = m.nodes.filter((n) => n.ready).length, pods = own.reduce((a, l) => a + Math.min(l.ready, l.want), 0), asked = own.reduce((a, l) => a + l.want, 0)
   const share = (a, b) => a == null || !b ? null : a / b
   const cpu = share(sum('cpu'), sum('cpuTotal')), mem = share(sum('mem'), sum('memTotal'))
   const cell = (word, big, small, part, to, bad) => html`<a href=${to} class=${bad ? 'ill' : ''}><span>${word}</span><b>${big}<small>${small}</small></b>${part != null && html`<i class="gauge"><i style=${{ transform: `scaleX(${Math.min(1, part)})` }}></i></i>`}</a>`
   return html`<section class="pulse" aria-label="The cluster at a glance">
     ${cell('Apps running', well, ` of ${want.length}`, share(well, want.length), link(c.id, 'map'), well < want.length)}
     ${cell('Pods ready', pods, ` of ${asked}`, share(pods, asked), link(c.id, 'all', 'pods'), pods < asked)}
-    ${cell('Machines', up, ` of ${m.nodes.length}`, share(up, m.nodes.length), link(c.id, 'machines'), up < m.nodes.length)}
+    ${m.nodes.length > 0 && html`${cell('Machines', up, ` of ${m.nodes.length}`, share(up, m.nodes.length), link(c.id, 'machines'), up < m.nodes.length)}
     ${cell('Processor', cpu == null ? '–' : Math.round(cpu * 100) + '%', cpu == null ? ' needs metrics-server' : ` of ${sum('cpuTotal')} cores`, cpu, link(c.id, 'machines'), cpu > .9)}
-    ${cell('Memory', mem == null ? '–' : Math.round(mem * 100) + '%', mem == null ? ' needs metrics-server' : ` of ${bytes(sum('memTotal'))}`, mem, link(c.id, 'machines'), mem > .9)}
+    ${cell('Memory', mem == null ? '–' : Math.round(mem * 100) + '%', mem == null ? ' needs metrics-server' : ` of ${bytes(sum('memTotal'))}`, mem, link(c.id, 'machines'), mem > .9)}`}
   </section>`
 }
 
 export function MapView({ c, m, refresh }) {
-  const [wide, fit] = useState(desk.matches), [ns, pick] = useState('')
+  const [wide, fit] = useState(desk.matches), every = [...new Set([...m.lines.map((l) => l.ns), ...(m.namespaces || [])])].sort(), [ns, pick] = useSpace(c, every)
   useEffect(() => { const f = () => fit(desk.matches); desk.addEventListener('change', f); return () => desk.removeEventListener('change', f) }, [])
   const [find, set] = useState('')
   const [system, show] = useState(false)
   const hit = (l) => !find || [l.name, l.ns, l.kind, ...l.images, ...l.doors.map((d) => d.host), ...l.services.map((s) => s.name), ...l.pods.map((p) => p.reason ? why(p.reason) : '')].join(' ').toLowerCase().includes(find.toLowerCase())
-  const own = m.lines.filter((l) => !l.system), theirs = m.lines.filter((l) => l.system)
-  const all = system || ns && !own.some((l) => l.ns === ns) ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort(), every = [...new Set(m.lines.map((l) => l.ns))].sort()
+  const here = (x) => !ns || !x.ns || x.ns === ns, alerts = m.alerts.filter(here), events = m.events.filter(here)
+  const own = m.lines.filter((l) => !l.system), mine = own.filter(here), theirs = m.lines.filter((l) => l.system)
+  const all = system || ns && !own.some((l) => l.ns === ns) ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort()
   const list = all.filter((l) => hit(l) && (!ns || l.ns === ns))
   const groups = wide ? spaces.map((s) => [s, list.filter((l) => l.ns === s)]).filter(([, l]) => l.length) : [['', list]]
   return html`
-    <${Pulse} c=${c} m=${m} own=${own} />
-    ${m.alerts.length + m.events.length > 0 && html`<${Problems} c=${c} list=${m.alerts} events=${m.events} />`}
-    <div class="bar"><h2>${count(own.filter((l) => l.state !== 'dead').length, 'app')}${own.some((l) => l.state === 'dead') && html`<small>and ${count(own.filter((l) => l.state === 'dead').length, 'address', 'addresses')} that ${own.filter((l) => l.state === 'dead').length === 1 ? 'leads' : 'lead'} nowhere</small>`}</h2>
-      <select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${every.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>
+    <${Pulse} c=${c} m=${m} own=${mine} />
+    ${alerts.length + events.length > 0 && html`<${Problems} key=${ns} c=${c} list=${alerts} events=${events} />`}
+    <div class="bar"><h2>${count(mine.filter((l) => l.state !== 'dead').length, 'app')}${mine.some((l) => l.state === 'dead') && html`<small>and ${count(mine.filter((l) => l.state === 'dead').length, 'address', 'addresses')} that ${mine.filter((l) => l.state === 'dead').length === 1 ? 'leads' : 'lead'} nowhere</small>`}</h2>
+      <${Space} ns=${ns} pick=${pick} list=${every} />
       <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address, image or error" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
       ${theirs.length > 0 && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System apps</span></label>`}
       <a class="plainbtn" href=${link(c.id, 'new', ...(ns ? [ns] : []))}>New</a>

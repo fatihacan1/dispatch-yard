@@ -1,6 +1,6 @@
 // The frame: which cluster, which page, and the pages that are not the map.
 import { render } from '/vendor/preact.js'
-import { html, useState, useEffect, useRef, api, query, route, link, usePoll, Icon, Logo, DEMO, CLOUD, CLOUD_NAME, Copy, Command, Wait, Note, KNOWN, ago, bytes, cores, count, kubectl } from '/lib.js'
+import { html, useState, useEffect, useRef, api, query, route, link, usePoll, Icon, Logo, DEMO, CLOUD, CLOUD_NAME, Copy, Command, Wait, Note, Space, useSpace, KNOWN, ago, bytes, cores, count, kubectl } from '/lib.js'
 import { MapView, Warnings } from '/map.js'
 import { ObjectPage, New } from '/object.js'
 import { Detail, Logs, Meter, Ask, Lock } from '/detail.js'
@@ -95,30 +95,62 @@ const CRON = (s = '') => {
 }
 function Jobs({ c, m, refresh }) {
   const [system, show] = useState(false), [log, read] = useState(null), [ask, setAsk] = useState(null)
-  const list = m.jobs.filter((j) => system || !j.system)
   const patch = (j, v) => kubectl(c, 'patch', 'cronjob', j.name, '-n', j.ns, '-p', `'{"spec":{"suspend":${v}}}'`)
   const ASK = {
     run: (j) => ({ title: `Run ${j.name} now?`, text: 'One more run starts right away. The timetable stays as it is.', command: kubectl(c, 'create', 'job', `--from=cronjob/${j.name}`, `${j.name}-manual`, '-n', j.ns), yes: 'Run it' }),
     pause: (j) => ({ title: `Pause ${j.name}?`, text: 'It does not start again until you resume it. A run that is under way goes on.', command: patch(j, true), yes: 'Pause it' }),
     resume: (j) => ({ title: `Resume ${j.name}?`, text: 'It follows its timetable again.', command: patch(j, false), yes: 'Resume it' }),
   }
-  const pose = (j, verb) => setAsk({ id: j.ns + j.name, ...ASK[verb](j), run: () => api(`/c/${c.id}/act`, 'POST', { verb, kind: j.kind, ns: j.ns, name: j.name }) })
-  const RUN = { done: 'Done', failed: 'Failed', running: 'Running' }
-  return html`<div class="bar"><h2>${count(list.length, 'job')}</h2>${m.jobs.some((j) => j.system) && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System jobs</span></label>`}</div>
-    ${!list.length ? html`<${Note} title="No jobs">A CronJob or a Job shows up here with its last runs.<//>` : html`<ul class="jobs">${list.map((j) => html`<li key=${j.ns + j.name}><div class="top"><span><b><a href=${link(c.id, 'all', j.kind === 'CronJob' ? 'cronjobs.batch' : 'jobs.batch', j.ns, j.name)}>${j.name}</a></b><small>${j.kind === 'CronJob' ? (j.paused ? 'Paused. ' : '') + CRON(j.schedule) + (j.zone ? ` (${j.zone})` : '') : 'Runs once'}, in ${j.ns}</small></span>
-        ${j.kind === 'CronJob' && html`<span class="row"><button class="plainbtn" onClick=${() => pose(j, 'run')}>Run now</button><button class="text" onClick=${() => pose(j, j.paused ? 'resume' : 'pause')}>${j.paused ? 'Resume' : 'Pause'}</button></span>`}</div>
-      ${j.runs.length ? html`<ol class="runs">${j.runs.slice(0, 5).map((r) => html`<li key=${r.name}><button disabled=${!r.pods.length} title=${r.pods.length ? null : 'Its pod is gone, and its log with it'} aria-expanded=${log === r.name} onClick=${() => read(log === r.name ? null : r.name)}><b class=${r.state}>${RUN[r.state]}</b><span>${ago(r.started)} ago${r.ended ? `, took ${ago(new Date(Date.now() - (new Date(r.ended) - new Date(r.started))))}` : ''}${r.pods.length ? '' : ', log is gone'}</span></button>${log === r.name && html`<${Logs} c=${c} ns=${j.ns} pods=${r.pods.map((name) => ({ name, containers: [] }))} cmd=${kubectl(c, 'logs', 'job/' + r.name, '-n', j.ns)} />`}</li>`)}</ol>` : html`<p class="aside">It has not run yet.</p>`}${ask?.id === j.ns + j.name && html`<${Ask} c=${c} ask=${ask} close=${() => setAsk(null)} refresh=${refresh} />`}</li>`)}</ul>`}`
+  const pose = (j, verb) => setAsk({ id: id(j), ...ASK[verb](j), run: () => api(`/c/${c.id}/act`, 'POST', { verb, kind: j.kind, ns: j.ns, name: j.name }) })
+  const spaces = [...new Set(m.jobs.map((j) => j.ns))].sort(), [ns, pick] = useSpace(c, spaces), [find, set] = useState('')
+  const rank = (j) => ({ failed: 0, running: 1 })[j.runs[0]?.state] ?? 2
+  const list = m.jobs.filter((j) => (system || !j.system || j.ns === ns) && (!ns || j.ns === ns) && j.name.toLowerCase().includes(find.toLowerCase())).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+  const bad = list.filter((j) => rank(j) === 0).length, id = (j) => `${j.ns}/${j.kind}/${j.name}`
+  return html`<div class="bar"><h2>${count(list.length, 'job')}${bad > 0 && html`<small class="bad">${bad} failed the last time</small>`}</h2><${Space} ns=${ns} pick=${pick} list=${spaces} />
+      <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Job" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find a job" /></label>
+      ${m.jobs.some((j) => j.system) && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System jobs</span></label>`}</div>
+    ${!list.length ? html`<${Note} title=${m.jobs.length ? 'No match' : 'No jobs'}>${m.jobs.length ? 'Try a shorter word or all namespaces.' : 'A CronJob or a Job shows up here with its last runs.'}<//>` : html`
+    <div class="job jobhead" aria-hidden="true"><b>Job</b><b>Runs</b><b>Last runs, the newest on the right</b><b>Result</b></div>
+    <ul class="jobs">${list.map((j) => { const last = j.runs[0], open = j.runs.find((r) => log === r.name); return html`<li key=${id(j)}><div class="job">
+        <span class="jobname"><a href=${link(c.id, 'all', j.kind === 'CronJob' ? 'cronjobs.batch' : 'jobs.batch', j.ns, j.name)}>${j.name}</a><small>${j.ns}</small></span>
+        <span class="jobwhen" title=${j.schedule}>${j.kind !== 'CronJob' ? 'Once' : j.paused ? 'Paused' : CRON(j.schedule)}${j.zone && html`<small>${j.zone}</small>`}</span>
+        <span class="dots">${j.runs.slice(0, 8).reverse().map((r) => html`<button key=${r.name} class=${r.state} disabled=${!r.pods.length} aria-expanded=${log === r.name} aria-label=${`${RUN[r.state]} ${ago(r.started)} ago, show the log`} title=${`${RUN[r.state]} ${ago(r.started)} ago${took(r)}${r.pods.length ? '. Press for its log.' : '. Its log is gone.'}`} onClick=${() => read(log === r.name ? null : r.name)}><i>${r.state === 'failed' && html`<${Icon} name="close" size="12" />`}</i></button>`)}</span>
+        <span class=${'jobend ' + (last?.state || '')}>${!last ? 'Has not run yet' : last.state === 'running' ? last.pods.length ? html`<b>Running</b> for ${ago(last.started)}` : html`<span class="bad">Waits for a pod since ${ago(last.started)}. </span><a href=${link(c.id, 'all', 'jobs.batch', j.ns, last.name)}>Why</a>` : html`<b>${RUN[last.state]}</b> ${ago(last.started)} ago${took(last)}`}</span>
+        <span class="jobacts">${last?.pods.length > 0 && html`<button class="text" aria-expanded=${log === last.name} onClick=${() => read(log === last.name ? null : last.name)}>${log === last.name ? 'Hide log' : 'Log'}</button>`}${j.kind === 'CronJob' && html`<button class="text" onClick=${() => pose(j, j.paused ? 'resume' : 'pause')}>${j.paused ? 'Resume' : 'Pause'}</button><button class="plainbtn" onClick=${() => pose(j, 'run')}>Run now</button>`}</span></div>
+      ${open && html`<div class="joblog"><p class="aside">${RUN[open.state]}, started ${ago(open.started)} ago${took(open)}</p><${Logs} key=${open.name} c=${c} ns=${j.ns} pods=${open.pods.map((name) => ({ name, containers: [] }))} cmd=${kubectl(c, 'logs', 'job/' + open.name, '-n', j.ns)} /></div>`}
+      ${ask?.id === id(j) && html`<${Ask} c=${c} ask=${ask} close=${() => setAsk(null)} refresh=${refresh} />`}</li>` })}</ul>`}`
+}
+const RUN = { done: 'Done', failed: 'Failed', running: 'Running' }
+const took = (r) => r.ended ? `, took ${ago(new Date(Date.now() - (new Date(r.ended) - new Date(r.started))))}` : ''
+
+/** Who or what may read nothing but some namespaces says which ones. */
+function Scope({ c, m, refresh }) {
+  const [text, set] = useState((m.scoped || []).join(', ')), [open, show] = useState(!!m.nothing), [say, tell] = useState('')
+  const save = async (e) => { e.preventDefault(); tell(''); try { await api(`/clusters/${c.id}`, 'PATCH', { namespaces: text.split(/[\s,]+/).filter(Boolean) }); await refresh(); if (!m.nothing) show(false) } catch (x) { tell(x.message) } }
+  if (!open) return html`<p class="aside scope">Your sign-in sees only ${m.scoped.length === 1 ? 'the namespace' : 'the namespaces'} ${m.scoped.join(', ')}. <button class="text" onClick=${() => show(true)}>Change</button></p>`
+  return html`<form class="scopeform" onSubmit=${save}>${m.nothing && html`<h3>Which namespaces are yours?</h3><p class="aside">This sign-in may not read the whole cluster, and nothing in ${m.scoped.join(', ') || 'a namespace it knows'}. Write the namespaces of your team.</p>`}
+    <label class="field"><span>Namespaces, with a comma between them</span><input required value=${text} spellcheck="false" onInput=${(e) => set(e.target.value)} /></label>${say && html`<p class="why" role="alert">${say}</p>`}<div class="row"><button class="main">Show them</button>${!m.nothing && html`<button type="button" class="text" onClick=${() => show(false)}>Cancel</button>`}</div></form>`
 }
 
+const full = (a, b) => b ? Math.min(1, a / b) : 0
 function Machines({ c, m }) {
-  const bar = (word, used, size, f) => html`<div class="load"><span>${word}</span><b>${used == null ? 'Unknown' : `${f(used)} of ${f(size)}`}</b>${used != null && html`<${Meter} used=${used} size=${size} />`}</div>`
-  return html`<div class="bar"><h2>${count(m.nodes.length, 'machine')}</h2></div>
-    <ul class="machines">${m.nodes.map((n) => html`<li key=${n.name}><div class="top"><${Logo} name=${CLOUD[c.provider]} size="36" /><span><b><a href=${link(c.id, 'all', 'nodes', '-', n.name)}>${n.name}</a></b><small>${n.ready ? 'Ready' : 'Does not answer'}${n.cordoned ? ', takes no new apps' : ''}, ${n.kubelet}</small></span></div>
-      ${bar('Processor', n.cpu, n.cpuTotal, (x) => cores(x))}${bar('Memory', n.mem, n.memTotal, bytes)}${bar('Disk', n.disk?.used, n.disk?.size, bytes)}${bar('Pods', n.pods, n.podsMax, (x) => x)}
-      <p class="aside">${[n.os, n.machine, n.zone, n.ip].filter(Boolean).join(', ')}</p></li>`)}</ul>
+  const [find, set] = useState(''), [by, sort] = useState('state')
+  if (!m.nodes.length) return html`<${Note} title="No machines to see">This sign-in may not look at the machines of the cluster. That is usual for an account of one team.<//>`
+  const many = m.nodes.length > 6, ORDER = { state: (n) => (n.ready ? n.cordoned ? 1 : 2 : 0), cpu: (n) => -full(n.cpuAsked, n.cpuFree), memory: (n) => -full(n.memAsked, n.memFree), pods: (n) => -full(n.pods, n.podsMax), name: () => 0 }
+  const list = m.nodes.filter((n) => [n.name, n.pool, n.machine, n.zone, n.ip].join(' ').toLowerCase().includes(find.toLowerCase())).sort((a, b) => ORDER[by](a) - ORDER[by](b) || a.name.localeCompare(b.name))
+  // What is in use when somebody measures it, else what the pods have reserved.
+  const cell = (label, used, size, f, kept, free) => { const n = used ?? kept; return html`<td data-label=${label}>${n == null ? html`<span class="aside">Unknown</span>` : html`<span class="amount">${f(n)} <small>of ${f(used == null ? free : size)}${used == null ? ' reserved' : ''}</small></span><${Meter} used=${n} size=${used == null ? free : size} />${used != null && kept != null && html`<small>${f(kept)} reserved</small>`}`}</td>` }
+  return html`<div class="bar"><h2>${count(m.nodes.length, 'machine')}${m.nodes.some((n) => !n.ready) && html`<small class="bad">${m.nodes.filter((n) => !n.ready).length} do not answer</small>`}</h2>${many && html`
+      <select class="keep" aria-label="Sort" value=${by} onChange=${(e) => sort(e.target.value)}><option value="state">Problems first</option><option value="cpu">Fullest processor first</option><option value="memory">Fullest memory first</option><option value="pods">Most pods first</option><option value="name">By name</option></select>
+      <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Name, pool, type or zone" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find a machine" /></label>`}</div>
+    <div class="scroll"><table class="list nodes"><thead><tr><th>Machine</th><th>Type</th><th>Processor</th><th>Memory</th><th>Disk</th><th>Pods</th></tr></thead><tbody>${list.map((n) => html`<tr key=${n.name}>
+        <td class="named"><a href=${link(c.id, 'all', 'nodes', '-', n.name)} title=${n.name}>${n.name.split('.')[0]}</a><small class=${n.ready ? '' : 'bad'}>${n.ready ? n.cordoned ? 'Takes no new apps' : 'Ready' : 'Does not answer'}, ${n.kubelet}</small></td>
+        <td data-label="Type">${n.pool || n.machine || n.os}<small>${[n.pool && n.machine, n.zone, n.ip].filter(Boolean).join(', ')}</small></td>
+        ${cell('Processor', n.cpu, n.cpuTotal, cores, n.cpuAsked, n.cpuFree)}${cell('Memory', n.mem, n.memTotal, bytes, n.memAsked, n.memFree)}${cell('Disk', n.disk?.used, n.disk?.size, bytes)}${cell('Pods', n.pods, n.podsMax, (x) => x)}</tr>`)}</tbody></table></div>${!list.length && html`<${Note} title="No match">Try a shorter word.<//>`}
+    <p class="aside">Reserved is what the pods asked for. A new app starts only where enough is left of it.</p>
     ${!m.metrics && html`<p class="aside">This cluster has no metrics-server, so processor and memory use are unknown.</p>`}
-    <div class="bar"><h2>${count(m.disks.length, 'disk')}</h2></div>
-    ${m.disks.length > 0 && html`<ul class="disks">${m.disks.map((d) => html`<li key=${d.ns + d.name}><span><b><a href=${link(c.id, 'all', 'persistentvolumeclaims', d.ns, d.name)}>${d.name}</a></b><small>${d.ns}${d.class ? ', ' + d.class : ''}${d.inUse ? '' : ', no app uses it'}</small></span><span class="num">${d.used != null ? `${bytes(d.used)} of ` : ''}${bytes(d.size)}</span>${d.used != null && html`<${Meter} used=${d.used} size=${d.size} />`}</li>`)}</ul>`}`
+    ${m.disks.length > 0 && html`<div class="bar"><h2>${count(m.disks.length, 'disk')}</h2></div><div class="scroll"><table class="list nodes"><thead><tr><th>Disk</th><th>Namespace</th><th>Class</th><th>Size</th></tr></thead><tbody>${m.disks.map((d) => html`<tr key=${d.ns + d.name}><td class="named"><a href=${link(c.id, 'all', 'persistentvolumeclaims', d.ns, d.name)}>${d.name}</a>${!d.inUse && html`<small>No app uses it</small>`}</td><td data-label="Namespace">${d.ns}</td><td data-label="Class">${d.class || '–'}</td>
+      <td data-label="Size">${d.used != null ? html`<span class="amount">${bytes(d.used)} <small>of ${bytes(d.size)}</small></span><${Meter} used=${d.used} size=${d.size} />` : bytes(d.size)}</td></tr>`)}</tbody></table></div>`}`
 }
 
 /** "10m", "2d4h", "3/5", "128Mi" and plain numbers sort by what they mean. */
@@ -134,17 +166,18 @@ const weigh = (x) => {
 const order = (a, b) => { a = weigh(a); b = weigh(b); return typeof a === typeof b ? (a < b ? -1 : a > b ? 1 : 0) : typeof a === 'number' ? -1 : 1 }
 const ILL = /^(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|OOMKilled|Error|Failed|Pending|Degraded|OutOfSync|NotReady|Lost|Warning)$/
 function Table({ c, kind, told }) {
-  const [t, error] = usePoll(`/c/${c.id}/table?` + query({ group: kind.group, version: kind.version, plural: kind.plural }), 8000), [find, set] = useState(''), [ns, pick] = useState(''), [by, sort] = useState(null)
-  const id = idOf(kind), about = KNOWN.find(([k]) => k === kind.kind), spaces = [...new Set((t?.rows || []).map((r) => r.ns))].sort(), named = Math.max(0, t?.columns.indexOf('Name') ?? 0)
-  const rows = (t?.rows || []).filter((r) => (!ns || r.ns === ns) && (!find || (r.ns + ' ' + r.cells.join(' ')).toLowerCase().includes(find.toLowerCase())))
+  const [t, error] = usePoll(`/c/${c.id}/table?` + query({ group: kind.group, version: kind.version, plural: kind.plural }), 8000), [find, set] = useState(''), [chosen, pick] = useSpace(c), [by, sort] = useState(null), [most, grow] = useState(200)
+  const id = idOf(kind), about = KNOWN.find(([k]) => k === kind.kind), ns = kind.namespaced ? chosen : '', spaces = [...new Set([...(t?.rows || []).map((r) => r.ns), ...(ns ? [ns] : [])])].sort(), named = Math.max(0, t?.columns.indexOf('Name') ?? 0)
+  const rows = (t?.rows || []).filter((r) => (!ns || r.ns === ns) && (!find || (r.ns + ' ' + r.cells.join(' ') + ' ' + (r.labels || '')).toLowerCase().includes(find.toLowerCase())))
   useEffect(() => { if (t) told(id, t.rows.length + (t.more || 0)) }, [t])
   if (by) { const cell = (r) => by.col < 0 ? r.ns : r.cells[by.col]; rows.sort((a, b) => order(cell(a), cell(b)) * (by.down ? -1 : 1)) }
   const head = (word, col) => html`<th key=${col} aria-sort=${by?.col === col ? (by.down ? 'descending' : 'ascending') : null}><button title="Sort" onClick=${() => sort(by?.col !== col ? { col } : by.down ? null : { col, down: true })}>${word}${by?.col === col && html`<${Icon} name=${by.down ? 'down' : 'up'} size="14" />`}</button></th>`
   const ill = (r, x) => ILL.test(x) || /^(\d+)\/(\d+)$/.test(x) && x.split('/')[0] !== x.split('/')[1] && !r.cells.includes('Completed')
-  return html`<div class="bar"><h2>${SHORT[kind.kind] || kind.kind}${t && html`<small>${rows.length}</small>`}</h2>${kind.namespaced && html`<select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>`}<label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Any word in the list" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label><a class="plainbtn" href=${link(c.id, 'new', ...(ns ? [ns] : []))}>New</a></div>
+  return html`<div class="bar"><h2>${SHORT[kind.kind] || kind.kind}${t && html`<small>${rows.length}</small>`}</h2>${kind.namespaced && html`<${Space} ns=${ns} pick=${pick} list=${spaces} />`}<label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="Any word or label, like team=shop" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find in this list" /></label><a class="plainbtn" href=${link(c.id, 'new', ...(ns ? [ns] : []))}>New</a></div>
     ${about && html`<p class="aside">${about[1]}</p>`}
     ${error && !t ? html`<${Note} title="This list could not be read">${error}<//>` : !t ? html`<${Wait}>Reading<//>` : !rows.length ? html`<${Note} title=${find || ns ? 'No match' : 'None'}>${find || ns ? 'Try a shorter word or all namespaces.' : 'The cluster has none of these.'}<//>`
-    : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table class="list"><thead><tr>${kind.namespaced && head('Namespace', -1)}${t.columns.map(head)}</tr></thead><tbody>${rows.map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td data-label="Namespace">${r.ns}</td>`}${r.cells.map((x, i) => html`<td data-label=${t.columns[i]} class=${(i === named ? 'named ' : '') + (ill(r, String(x)) ? 'bad' : '')}>${i === named ? html`<a href=${link(c.id, 'all', id, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
+    : html`<div class="scroll" tabindex="0" role="region" aria-label=${kind.kind}><table class="list"><thead><tr>${kind.namespaced && head('Namespace', -1)}${t.columns.map(head)}</tr></thead><tbody>${rows.slice(0, most).map((r) => html`<tr key=${r.ns + '/' + r.name}>${kind.namespaced && html`<td data-label="Namespace">${r.ns}</td>`}${r.cells.map((x, i) => html`<td data-label=${t.columns[i]} class=${(i === named ? 'named ' : '') + (ill(r, String(x)) ? 'bad' : '')}>${i === named ? html`<a href=${link(c.id, 'all', id, r.ns || '-', r.name)}>${String(x)}</a>` : /^\d{4}-\d\d-\d\dT/.test(x) ? ago(x) : String(x ?? '')}</td>`)}</tr>`)}</tbody></table></div>`}
+    ${rows.length > most && html`<button class="plainbtn more" onClick=${() => grow(most + 1000)}>Show ${Math.min(1000, rows.length - most)} more of ${rows.length}</button>`}
     ${t?.more > 0 && html`<p class="aside">${t.more} more are not shown.</p>`}<${Command} text=${kubectl(c, 'get', id, ...(!kind.namespaced ? [] : ns ? ['-n', ns] : ['-A']))} />`
 }
 /** The kinds worth finding fast, sorted by what they are for. Every group is one line, every kind a stop with its count. */
@@ -212,8 +245,10 @@ function Cluster({ c, r, refreshList }) {
   if (c.phase === 'connecting') return html`<${Wait}>Connecting to ${c.name}${c.via === 'ssh' ? ' over SSH' : ''}<//>`
   if (c.phase === 'error') return html`<${Broken} c=${c} refresh=${refreshList} />`
   if (!m) return error ? html`<${Note} title="The cluster could not be read">${error}<//>` : html`<${Wait}>Reading ${c.name}<//>`
+  if (m.nothing) return html`<${Scope} key=${(m.scoped || []).join()} c=${c} m=${m} refresh=${refresh} />`
   const cc = { ...c, provider: m.provider && CLOUD[m.provider] ? m.provider : c.provider }
   return html`${error && html`<p class="why">${error}</p>`}
+    ${m.scoped && r.tab === 'map' && html`<${Scope} key=${m.scoped.join()} c=${cc} m=${m} refresh=${refresh} />`}
     ${r.tab === 'jobs' ? html`<${Jobs} c=${cc} m=${m} refresh=${refresh} />` : r.tab === 'machines' ? html`<${Machines} c=${cc} m=${m} />` : r.tab === 'all' ? html`<${Everything} c=${cc} m=${m} rest=${r.rest} refresh=${refresh} />` : r.tab === 'new' ? html`<${New} key=${r.rest[0] || ''} start=${r.rest[0] || ''} c=${cc} m=${m} refresh=${refresh} />` : html`<${MapView} c=${cc} m=${m} refresh=${refresh} />`}
     ${open && (l ? html`<${Detail} c=${cc} m=${m} l=${l} view=${r.rest[1] || ''} refresh=${refresh} close=${() => { location.hash = link(c.id, 'map') }} />` : html`<aside class="detail"><header><span><h2>This app is gone</h2></span><a class="mini shut" href=${link(c.id, 'map')} aria-label="Close"><${Icon} name="close" /></a></header></aside>`)}`
 }

@@ -27,7 +27,9 @@ broken, the row is cut exactly there, and one plain sentence says why.
 - **YAML in a real editor**: colours, folding, search, completion, mistakes marked while you type, and the changed lines before you save.
 - **Make and delete.** *New* takes YAML like `kubectl apply`. The cluster checks it first and the page shows what would change. Any object can be
   deleted, and a machine can be emptied before a restart.
-- **Jobs** with their timetable in words, their last runs and their logs, and a button to run one now.
+- **Jobs**, one line each: the timetable in words, the last runs as dots, the result, the log, and a button to run one now.
+- **Made for a company's cluster too.** Yard reads every list once and then follows the changes, so hundreds of apps open at once and
+  a machine that does not answer holds nothing up. A sign-in that may see only its own team's namespaces works as well.
 - **Resources.** Every kind the cluster knows, your own CRDs included, sorted by purpose and counted. One search finds pods, apps,
   addresses and volumes. Lists have the same columns `kubectl get` prints.
 - **Many clusters**, one switch. Your own servers over SSH; EKS, AKS, GKE, Docker Desktop and the rest from your kubeconfig.
@@ -94,6 +96,7 @@ Anyone who can run programs as you on this computer can also use an unlocked clu
 | `src/cluster.rs` | The list of clusters, the SSH tunnels, reconnecting |
 | `src/map.rs` | Turns the raw lists of Kubernetes into apps, and finds what is wrong |
 | `src/act.rs` | Reading and changing single objects |
+| `src/store.rs` | The live picture of a cluster, kept with watches |
 | `src/forward.rs`, `src/shell.rs` | Open here, and the terminal |
 | `web/demo.js` | The example cluster |
 | `web/` | The page: plain JavaScript with Preact, no build step, packed into the program |

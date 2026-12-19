@@ -78,7 +78,7 @@ const jobs = JOBS.map(([ns, name, schedule, every, state, took]) => ({
   runs: [0, 1, 2].map((i) => { const at = every / 3 + i * every, id = `${name}-${29961000 - i * every}`; return { name: id, state: i ? 'done' : state, started: back(at), ended: back(Math.max(0, at - took)), pods: [`${id}-${hex(5)}`] } }),
 }))
 const nodes = NODES.map(([name, machine, zone, cpu, mem, c, m], i) => ({
-  name, ready: true, cordoned: false, control: false, os: 'Amazon Linux 2023', kubelet: 'v1.34.2', machine, zone: `eu-central-1${zone}`, ip: name.slice(3).replaceAll('-', '.'), cpu: cpu * c, cpuTotal: cpu, mem: mem * GB * m, memTotal: mem * GB,
+  name, ready: true, cordoned: false, control: false, os: 'Amazon Linux 2023', kubelet: 'v1.34.2', machine, zone: `eu-central-1${zone}`, ip: name.slice(3).replaceAll('-', '.'), cpuAsked: cpu * Math.min(.94, c + .22), cpuFree: cpu, memAsked: mem * GB * Math.min(.92, m + .08), memFree: mem * GB, pool: machine.startsWith('r') ? 'memory' : 'general', cpu: cpu * c, cpuTotal: cpu, mem: mem * GB * m, memTotal: mem * GB,
   disk: { size: 100 * GB, used: (32 + i * 7) * GB }, pods: lines.flatMap((l) => l.pods).filter((p) => p.node === name).length, podsMax: 58, created: back(86400),
 }))
 const pod = (name) => lines.find((l) => l.name === name).pods.at(-1).name
@@ -97,7 +97,7 @@ const events = [
   ['shop', 'storefront', 'FailedGetResourceMetric', 'failed to get cpu utilization: no metrics known for one pod', 3, 44], ['data', 'postgres-0', 'Unhealthy', 'Readiness probe failed: the database system is starting up', 5, 130],
   ['platform', 'sentry', 'FailedScheduling', '0/6 nodes are available: 2 Insufficient memory', 2, 300],
 ].map(([ns, name, reason, message, count, at]) => ({ ns, kind: 'Pod', name, reason, message, count, at: back(at) }))
-const map = () => ({ provider: 'aws', version: 'v1.34.2', metrics: true, unread: [], nodes, lines: structuredClone(lines), jobs, events, alerts, disks: lines.flatMap((l) => l.disks.map((d) => ({ ...d, ns: l.ns, inUse: l.want > 0 }))) })
+const map = () => ({ provider: 'aws', version: 'v1.34.2', metrics: true, unread: [], scoped: null, namespaces: [...new Set(lines.map((l) => l.ns))], nodes, lines: structuredClone(lines), jobs, events, alerts, disks: lines.flatMap((l) => l.disks.map((d) => ({ ...d, ns: l.ns, inUse: l.want > 0 }))) })
 
 // ---- what "kubectl get" would print: kind, API group, columns, rows (namespace, name, the other cells)
 const age = (t) => { const m = (NOW - new Date(t)) / 60000; return m > 2880 ? Math.floor(m / 1440) + 'd' : m > 120 ? Math.floor(m / 60) + 'h' : Math.floor(m) + 'm' }

@@ -19,7 +19,7 @@ export const page = (c, kind, ns, name, ...more) => { const [g, p] = API[kind] |
 
 const pairs = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v}`)
 const tags = (o) => Object.keys(o || {}).length > 0 && html`<span class="labels">${pairs(o).map((x) => html`<code key=${x}>${x.length > 160 ? x.slice(0, 160) + '…' : x}</code>`)}</span>`
-function Overview({ c, m, o, at, kind, setAsk }) {
+function Overview({ c, m, o, at, kind, setAsk, pod: own }) {
   const meta = o.metadata || {}, s = o.status || {}, spec = o.spec || {}, owner = meta.ownerReferences?.[0], is = (...k) => k.includes(kind.kind)
   const bad = (s.conditions || []).filter((x) => x.message && (/Pressure|Unavailable|Failure|Failed/.test(x.type) ? x.status === 'True' : x.status === 'False'))
   const pod = is('Pod') && m.lines.flatMap((l) => l.pods).find((p) => p.name === at.name)
@@ -45,12 +45,15 @@ function Overview({ c, m, o, at, kind, setAsk }) {
     is('Secret') && ['Type', o.type], ['Labels', tags(meta.labels)], ['Annotations', tags(meta.annotations)],
   ].filter((f) => f && f[1])
   const here = is('Node') ? m.lines.flatMap((l) => l.pods.filter((p) => p.node === at.name).map((p) => ({ ...p, ns: l.ns }))) : []
-  return html`${bad.map((x) => html`<p class="why" key=${x.type}>${x.message}</p>`)}
+  const said = [...new Set(bad.map((x) => x.message))]
+  return html`<div class="half">${said.map((x) => html`<p class="why" key=${x}>${x}</p>`)}
     <${Facts} list=${facts} />
-    ${is('ConfigMap', 'Secret') && html`<${Keys} c=${c} f=${{ kind: kind.kind, name: at.name }} ns=${at.ns} setAsk=${setAsk} />`}
+    ${template && html`<${Containers} spec=${template} status=${is('Pod') ? s : null} />`}</div>
+    <div class="half">${is('ConfigMap', 'Secret') && html`<${Keys} c=${c} f=${{ kind: kind.kind, name: at.name }} ns=${at.ns} setAsk=${setAsk} />`}
     ${is('Pod', 'Node') && html`<${Load} c=${c} ns=${at.ns} names=${[at.name]} />`}
-    ${template && html`<${Containers} spec=${template} status=${is('Pod') ? s : null} />`}
-    ${here.length > 0 && html`<section><h3>Pods on this machine <span>${here.length}</span></h3><ul class="plain two">${here.map((p) => html`<li key=${p.name}><a href=${page(c, 'Pod', p.ns, p.name)}>${p.name}</a><small class=${p.ready ? '' : 'bad'}>${p.ns}, ${p.ready ? 'ready' : reason(p.reason)}</small></li>`)}</ul></section>`}`
+    <section><h3>What happened</h3><${Events} c=${c} ns=${is('Node') ? '' : at.ns} names=${[at.name]} most=${8} /></section>
+    ${own && (s.containerStatuses || []).some((x) => x.containerID) && html`<section class="lastlog"><h3>Last log lines</h3><${Logs} brief c=${c} ns=${at.ns} pods=${[own]} /></section>`}
+    ${here.length > 0 && html`<section><h3>Pods on this machine <span>${here.length}</span></h3><ul class="plain two">${here.map((p) => html`<li key=${p.name}><a href=${page(c, 'Pod', p.ns, p.name)}>${p.name}</a><small class=${p.ready ? '' : 'bad'}>${p.ns}, ${p.ready ? 'ready' : reason(p.reason)}</small></li>`)}</ul></section>`}</div>`
 }
 
 function MachineButtons({ c, o, setAsk }) {
@@ -78,10 +81,10 @@ export function ObjectPage({ c, m, kind, ns, name, view, refresh }) {
       <div class="row">${app && html`<a class="plainbtn" href=${link(c.id, 'map', app.id)}>Open app ${app.name}</a>`}${kind.kind === 'Node' && html`<${MachineButtons} c=${c} o=${o} setAsk=${setAsk} />`}<button class="plainbtn danger" onClick=${() => setAsk(erase(c, at, kind.kind, id, () => { location.hash = link(c.id, 'all', id) }))}>Delete</button></div></div>
     ${ask ? html`<div class="objask"><${Ask} c=${c} ask=${ask} close=${() => setAsk(null)} refresh=${after} /></div>` : html`
     <${Tabs} label="Parts of this object" list=${tabs} at=${on} onPick=${(k) => { history.replaceState(null, '', link(c.id, 'all', id, ns, name, ...(k ? [k] : []))); dispatchEvent(new HashChangeEvent('hashchange')) }} />
-    <div class=${'objbody ' + on}>${on === 'yaml' ? html`<${Yaml} c=${c} at=${at} refresh=${after} /><${Command} text=${kubectl(c, 'get', id, name, ...(at.ns ? ['-n', at.ns] : []), '-o', 'yaml')} />`
+    <div class=${'objbody ' + (on || 'overview')}>${on === 'yaml' ? html`<${Yaml} c=${c} at=${at} refresh=${after} /><${Command} text=${kubectl(c, 'get', id, name, ...(at.ns ? ['-n', at.ns] : []), '-o', 'yaml')} />`
       : on === 'logs' ? html`<${Logs} c=${c} ns=${ns} pods=${[pod]} />` : on === 'shell' ? html`<${Shell} c=${c} l=${{ ns, pods: [pod] }} refresh=${refresh} />`
       : on === 'events' ? html`<${Events} c=${c} ns=${kind.kind === 'Node' ? '' : at.ns} names=${[name]} />`
-      : html`<${Overview} c=${c} m=${m} o=${o} at=${at} kind=${kind} setAsk=${setAsk} />`}</div>`}`
+      : html`<${Overview} c=${c} m=${m} o=${o} at=${at} kind=${kind} setAsk=${setAsk} pod=${pod} />`}</div>`}`
 }
 
 const START = {
@@ -173,7 +176,7 @@ metadata:
 const WHAT = { new: 'New', change: 'Changes', same: 'Stays as it is', later: 'Can be checked only when the rest exists', error: 'Refused' }
 /** New objects, like "kubectl apply": the cluster checks first, then everything is shown, then it happens. */
 export function New({ c, m, start, refresh }) {
-  const spaces = [...new Set(['default', ...m.lines.map((l) => l.ns)])].sort(), file = useRef()
+  const spaces = [...new Set(['default', ...m.lines.map((l) => l.ns), ...(m.namespaces || [])])].sort(), file = useRef()
   const [text, edit] = useState(START['App with a service']), [ns, pick] = useState(start || 'default'), [plan, set] = useState(null), [busy, work] = useState(false), [say, tell] = useState(''), [done, finish] = useState(false)
   const send = async (dry) => { work(true); tell(''); try { const r = await api(`/c/${c.id}/apply`, 'POST', { yaml: text, ns, dry }); set(r.objects); finish(!dry); if (!dry) await refresh() } catch (e) { tell(e.message); set(null) } work(false) }
   const unlock = async () => { try { await api(`/clusters/${c.id}`, 'PATCH', { unlocked: true }); await refresh() } catch (e) { tell(e.message) } }

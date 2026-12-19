@@ -34,6 +34,13 @@ export function go(to, from) {
   t.ready.catch(() => {}); t.finished.catch(() => {}).finally(() => { const d = document.querySelector('.detail'); if (d) d.style.animation = 'none'; delete document.documentElement.dataset.travel })
 }
 
+/** The chosen namespace of a cluster. Every page shares it, and it is still there tomorrow. */
+export function useSpace(c, known) {
+  const key = `ns:${c.id}`, [ns, set] = useState(() => localStorage[key] || '')
+  return [known && !known.includes(ns) ? '' : ns, (v) => { if (v) localStorage[key] = v; else delete localStorage[key]; set(v) }]
+}
+export const Space = ({ ns, pick, list }) => html`<select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${list.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>`
+
 /** Asks again and again while the page is visible. Keeps the old answer when one attempt fails. */
 export function usePoll(path, every, deps = []) {
   const [s, set] = useState({ data: null, error: '' })

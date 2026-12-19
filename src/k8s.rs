@@ -11,7 +11,7 @@ pub async fn send(client: &Client, method: &str, path: &str, kind: &str, body: O
 }
 pub async fn get(client: &Client, path: &str) -> Result<Value> { send(client, "GET", path, "", None).await }
 /// kubectl would print the message of the Status object; so do we.
-pub fn plain(e: kube::Error) -> anyhow::Error { match e { kube::Error::Api(s) => anyhow!("{}", s.message), e => anyhow!("{e}") } }
+pub fn plain(e: kube::Error) -> anyhow::Error { match e { kube::Error::Api(s) => anyhow!("{}", s.message), kube::Error::Service(e) => anyhow!("{e}"), e => anyhow!("{e}") } }
 pub fn str_at<'a>(v: &'a Value, p: &str) -> &'a str { v.pointer(p).and_then(Value::as_str).unwrap_or("") }
 pub fn items(v: &Value) -> impl Iterator<Item = &Value> { v["items"].as_array().into_iter().flatten() }
 pub fn arr<'a>(v: &'a Value, p: &str) -> impl Iterator<Item = &'a Value> + use<'a> { v.pointer(p).and_then(Value::as_array).into_iter().flatten() }

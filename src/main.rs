@@ -7,6 +7,7 @@ mod map;
 mod object;
 mod servers;
 mod shell;
+mod store;
 
 use act::{Act, Ref};
 use anyhow::{Result, anyhow};
@@ -105,12 +106,14 @@ async fn summary(State(r): App) -> Out {
 async fn add(State(r): App, Json(d): Json<Def>) -> Out { let id = r.add(d)?; Ok(Json(json!({ "ok": true, "id": id }))) }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Change { unlocked: Option<bool>, name: Option<String>, group: Option<String>, ssh_key: Option<String>, password: Option<String> }
+struct Change { unlocked: Option<bool>, name: Option<String>, group: Option<String>, ssh_key: Option<String>, password: Option<String>, namespaces: Option<Vec<String>> }
 async fn change(State(r): App, Path(id): Id, Json(b): Json<Change>) -> Out {
     let key = b.ssh_key.as_deref().map(cluster::key_path).transpose()?;
     if let Some(p) = b.password { r.get(&id)?.use_password(p); return ok() }
     if b.unlocked == Some(true) { r.get(&id)?.touch() }
+    let spaces = b.namespaces.map(|l| l.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).map(|n| k8s::safe(n).map(String::from)).collect::<anyhow::Result<Vec<_>>>()).transpose()?;
     r.change(&id, |d| {
+        if let Some(l) = spaces { d.namespaces = l }
         if let Some(k) = key { d.ssh_key = k }
         if let Some(u) = b.unlocked { d.unlocked = u }
         if let Some(n) = b.name.filter(|n| !n.trim().is_empty()) { d.name = n.trim().into() }

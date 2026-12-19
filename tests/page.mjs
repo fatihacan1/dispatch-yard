@@ -93,8 +93,8 @@ const tests = {
     id = 'new'; await until('a reload', () => loads === 2, 9000); await p.getByText('checkout is down').waitFor(); await p.waitForTimeout(4500); assert.equal(loads, 2)
   },
   async 'the log of a job opens in its place'() {
-    const p = await open(`${BASE}/#/demo/jobs`, { width: 1366, height: 800 }); await p.locator('.runs > li > button').first().click(); await p.locator('.runs .command code').waitFor()
-    const box = (s) => p.locator(s).first().boundingBox(); assert.ok((await box('.runs .command')).height < 80, 'the command is one line'); assert.ok((await box('.jobs .top b')).y < 220, 'the name stays at the top')
+    const p = await open(`${BASE}/#/demo/jobs`, { width: 1366, height: 800 }); await p.locator('.dots button:not(:disabled)').first().click(); await p.locator('.joblog .command code').waitFor()
+    const box = (s) => p.locator(s).first().boundingBox(); assert.ok((await box('.joblog .command')).height < 80, 'the command is one line'); assert.ok((await box('.jobs .job')).height < 70, 'a job is one line')
   },
   async 'a pod has a page of its own'() {
     const p = await open(`${BASE}/#/${ID}/all/pods`); await p.locator('td a', { hasText: 'storefront-' }).first().click()
@@ -128,6 +128,15 @@ const tests = {
   },
   async 'addresses nobody serves say so, and New keeps the namespace'() {
     const p = await open(`${BASE}/#/${ID}`); await p.getByText('no ingress controller').first().waitFor(); await p.getByLabel('Namespace').selectOption('shop'); await p.getByRole('link', { name: 'New', exact: true }).click(); assert.equal(await p.getByLabel('Namespace').inputValue(), 'shop')
+  },
+  async 'wide windows are used: one line for a machine, two halves for a pod'() {
+    const p = await open(`${BASE}/#/${ID}/machines`); await p.locator('.nodes tbody tr').first().waitFor(); assert.ok((await p.locator('.nodes tbody tr').first().boundingBox()).height < 90)
+    const pod = kubectl('get', 'pods', '-l', 'app=checkout', '-o', 'jsonpath={.items[0].metadata.name}'); await p.goto(`${BASE}/#/${ID}/all/pods/shop/${pod}`); await p.locator('.lastlog .out', { hasText: 'cannot reach payments' }).waitFor()
+    const [a, b] = await p.locator('.half').evaluateAll((l) => l.map((x) => x.getBoundingClientRect())); assert.ok(b.left > a.right && b.top === a.top)
+    await p.goto(`${BASE}/#/demo/all/pods`); await p.locator('td.named a').first().click(); await p.getByRole('tab', { name: 'Shell' }).click(); const h = await p.locator('.note h3').boundingBox(), t = await p.locator('.note p').boundingBox(); assert.ok(t.y - h.y < 60)
+  },
+  async 'the chosen namespace goes along to the other pages'() {
+    const p = await open(`${BASE}/#/demo`); await p.getByLabel('Namespace').selectOption('payments'); await p.goto(`${BASE}/#/demo/jobs`); await p.locator('.job .jobname').first().waitFor(); assert.deepEqual([...new Set(await p.locator('.jobname small').allInnerTexts())], ['payments']); await p.goto(`${BASE}/#/demo/all/pods`); await p.locator('td.named').first().waitFor(); assert.equal(await p.getByLabel('Namespace').inputValue(), 'payments')
   },
   async 'a machine takes no new apps and then takes them again'() {
     const p = await open(`${BASE}/#/${ID}/all/nodes`), closed = () => kubectl('get', 'nodes', '-o', 'jsonpath={.items[0].spec.unschedulable}') === 'true'

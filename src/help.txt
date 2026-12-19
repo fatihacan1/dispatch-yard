@@ -37,7 +37,7 @@ CHANGE (the cluster must be unlocked)
 CLUSTERS
   POST   /api/clusters              {"name":"Shop","ssh":"root@203.0.113.10","sshPort":22,"sshKey":"C:/keys/id","group":"Work"}
                                     or {"server":"<id from GET /api/servers>","name":""}: a server the user keeps in Dispatch. Agents: ask the user first.
-  PATCH  /api/clusters/<id>         {"name":"","group":""}
+  PATCH  /api/clusters/<id>         {"name":"","group":"","namespaces":["shop"]}    namespaces: what to read when the sign-in may not read the whole cluster
   DELETE /api/clusters/<id>         forgets the cluster here; nothing happens to the cluster itself
   POST   /api/clusters/<id>/retry   connects again now
 Contexts of this computer's kubeconfig (EKS, AKS, GKE, Docker Desktop, ...) appear by themselves.

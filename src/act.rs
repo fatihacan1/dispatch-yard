@@ -1,8 +1,9 @@
 //! Looking at single objects, and changing them.
 use crate::{
     cluster::Cluster,
-    k8s::{arr, get, items, plain, safe, send, str_at},
+    k8s::{arr, get, items, safe, send, str_at},
     map::cached,
+    store,
 };
 use anyhow::{Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -58,17 +59,23 @@ pub async fn kinds(c: &Arc<Cluster>) -> Result<Value> {
 /// How many objects of every kind there are. Asks for one of each and lets the cluster say how many more it has; only names travel, never values.
 pub async fn counts(c: &Arc<Cluster>) -> Result<Value> {
     use futures::StreamExt;
-    let (cl, all) = (c.client()?, kinds(c).await?);
+    let (cl, all, spaces) = (c.client()?, kinds(c).await?, c.spaces());
     cached(c, "counts", 20, async move {
         let asks: Vec<(String, String)> = all.as_array().into_iter().flatten().map(|k| {
             let (g, v, p) = (str_at(k, "/group"), str_at(k, "/version"), str_at(k, "/plural"));
             if g.is_empty() { (p.into(), format!("/api/{v}/{p}")) } else { (format!("{p}.{g}"), format!("/apis/{g}/{v}/{p}")) }
         }).collect();
         let got: Vec<(String, Option<u64>)> = futures::stream::iter(asks).map(|(id, path)| {
-            let cl = cl.clone();
+            let (cl, spaces) = (cl.clone(), &spaces);
             async move {
-                let req = http::Request::get(path + "?limit=1").header("accept", "application/json;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io").body(vec![]);
-                let n = match req { Ok(r) => cl.request::<Value>(r).await.ok().map(|l| arr(&l, "/items").count() as u64 + l["metadata"]["remainingItemCount"].as_u64().unwrap_or(0)), Err(_) => None };
+                let one = async |path: String| {
+                    let req = http::Request::get(path + "?limit=1").header("accept", "application/json;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io").body(vec![]).ok()?;
+                    cl.request::<Value>(req).await.ok().map(|l| arr(&l, "/items").count() as u64 + l["metadata"]["remainingItemCount"].as_u64().unwrap_or(0))
+                };
+                let mut n = one(path.clone()).await;
+                if n.is_none() && let Some((api, plural)) = path.rsplit_once('/') {
+                    for s in spaces { if let Some(m) = one(format!("{api}/namespaces/{s}/{plural}")).await { n = Some(n.unwrap_or(0) + m) } }
+                }
                 (id, n)
             }
         }).buffer_unordered(12).collect().await;
@@ -89,17 +96,22 @@ fn span(s: &str) -> u64 {
 
 /// The same table kubectl prints: the cluster itself says which columns a kind has.
 pub async fn table(c: &Arc<Cluster>, r: &Ref) -> Result<Value> {
-    let req = http::Request::get(r.path()? + "?limit=500").header("accept", "application/json;as=Table;v=v1;g=meta.k8s.io,application/json").body(vec![])?;
-    let t: Value = c.client()?.request(req).await.map_err(plain)?;
+    // A very long list is asked for less often.
+    let key = format!("table:{}", r.path()?);
+    if let Some((t, v)) = c.cache.lock().unwrap().get(&key) && t.elapsed().as_secs() < arr(v, "/rows").count() as u64 / 100 { return Ok(v.clone()) }
+    let (got, t) = store::read(c, r, "", "application/json;as=Table;v=v1;g=meta.k8s.io,application/json", 10_000).await?;
     let keep: Vec<usize> = arr(&t, "/columnDefinitions").enumerate().filter(|(_, c)| c["priority"].as_i64().unwrap_or(0) == 0).map(|(i, _)| i).collect();
-    let mut rows: Vec<Value> = arr(&t, "/rows").map(|r| {
+    let mut rows: Vec<Value> = got.iter().map(|r| {
+        let labels: Vec<String> = r["object"]["metadata"]["labels"].as_object().into_iter().flatten().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or(""))).collect();
         let cells: Vec<Value> = keep.iter().map(|i| r["cells"][i].clone()).collect();
-        json!({ "ns": r["object"]["metadata"]["namespace"], "name": r["object"]["metadata"]["name"], "cells": cells })
+        json!({ "ns": r["object"]["metadata"]["namespace"], "name": r["object"]["metadata"]["name"], "cells": cells, "labels": labels.join(" ") })
     }).collect();
     // Events come sorted by name, which helps nobody: the newest goes first.
     if r.plural == "events" { rows.sort_by_key(|r| span(r["cells"][0].as_str().unwrap_or(""))) }
     let columns: Vec<Value> = keep.iter().map(|i| t["columnDefinitions"][i]["name"].clone()).collect();
-    Ok(json!({ "columns": columns, "rows": rows, "more": t["metadata"]["remainingItemCount"] }))
+    let out = json!({ "columns": columns, "rows": rows, "more": t["left"] });
+    c.cache.lock().unwrap().insert(key, (std::time::Instant::now(), out.clone()));
+    Ok(out)
 }
 
 /// The object as YAML, without the bookkeeping of the server. The values of a Secret never leave this program here.
@@ -152,10 +164,11 @@ pub async fn reveal(c: &Arc<Cluster>, ns: &str, name: &str, key: &str) -> Result
 
 /// Helm keeps every release as a Secret; the newest revision of each tells what is installed.
 pub async fn helm(c: &Arc<Cluster>) -> Result<Value> {
-    let l = get(&c.client()?, "/api/v1/secrets?labelSelector=owner%3Dhelm").await?;
+    let all = Ref { group: String::new(), version: "v1".into(), plural: "secrets".into(), ns: String::new(), name: String::new() };
+    let (l, _) = store::read(c, &all, "labelSelector=owner%3Dhelm&", "application/json", 5000).await?;
     let rev = |s: &Value| str_at(s, "/metadata/labels/version").parse::<u64>().unwrap_or(0);
     let mut newest: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
-    for s in items(&l) {
+    for s in &l {
         let k = (str_at(s, "/metadata/namespace"), str_at(s, "/metadata/labels/name"));
         if newest.get(&k).is_none_or(|b| rev(b) < rev(s)) { newest.insert(k, s); }
     }
