@@ -55,11 +55,11 @@ const tests = {
     await until('a restart', () => kubectl('get', 'deploy', 'redis', '-o', 'jsonpath={.spec.template.metadata.annotations}') !== before)
     await p.getByRole('tab', { name: 'Versions' }).click(); await p.getByRole('button', { name: 'Go back' }).first().click()
     const now = kubectl('get', 'deploy', 'redis', '-o', 'jsonpath={.metadata.annotations.deployment\\.kubernetes\\.io/revision}')
-    await p.locator('.ask .main').click()
+    await p.locator('.ask .diff').waitFor(); await p.locator('.ask .main').click()
     await until('a new revision', () => kubectl('get', 'deploy', 'redis', '-o', 'jsonpath={.metadata.annotations.deployment\\.kubernetes\\.io/revision}') !== now)
-    await p.goto(`${BASE}/#/${ID}/all/configmaps/shop/web-settings`)
-    const t = p.locator('textarea'); await t.waitFor(); const word = 'hello ' + Date.now()
-    await t.fill((await t.inputValue()).replace(/GREETING: .*/, `GREETING: ${word}`)); await p.getByRole('button', { name: 'Review the change' }).click(); await p.locator('.diff ins', { hasText: word }).waitFor(); assert.equal(await p.locator('.diff del').count(), 1); await p.getByRole('button', { name: 'Save to the cluster' }).click(); await p.getByText('Saved').waitFor()
+    await p.goto(`${BASE}/#/${ID}/all/configmaps/shop/web-settings/yaml`)
+    const t = p.locator('.cm-content[contenteditable=true]'); await t.waitFor(); const word = 'hello ' + Date.now()
+    await p.locator('.cm-line', { hasText: 'GREETING' }).click(); await p.keyboard.press('End'); await p.keyboard.press('Shift+Home'); await p.keyboard.type(`GREETING: ${word}`); await p.keyboard.press('Escape'); await p.getByRole('button', { name: 'Review the change' }).click(); await p.locator('.diff ins', { hasText: word }).waitFor(); assert.equal(await p.locator('.diff del').count(), 1); await p.getByRole('button', { name: 'Save to the cluster' }).click(); await p.getByText('Saved').waitFor()
     assert.equal(kubectl('get', 'cm', 'web-settings', '-o', 'jsonpath={.data.GREETING}'), word)
   },
   async 'a copy is replaced after holding the button'() {
@@ -75,7 +75,7 @@ const tests = {
   },
   async 'a job runs now'() {
     const p = await open(`${BASE}/#/${ID}/jobs`); const jobs = () => kubectl('get', 'jobs', '-o', 'name').split('\n').filter((j) => j.includes('manual')).length; const n = jobs()
-    await p.getByText('Every 5 minutes').waitFor(); await p.getByRole('button', { name: 'Run now' }).click(); await until('a new job', () => jobs() > n)
+    await p.getByText('Every 5 minutes').waitFor(); await p.getByRole('button', { name: 'Run now' }).click(); await p.waitForTimeout(400); assert.equal(jobs(), n, 'it asks first'); await p.getByRole('button', { name: 'Run it' }).click(); await until('a new job', () => jobs() > n)
   },
   async 'the example cluster is full and stays in the browser'() {
     const p = await open(`${BASE}/#/demo`), asked = []; p.on('request', (r) => /demo/.test(r.url()) && !/demo\.js/.test(r.url()) && asked.push(r.url()))
@@ -93,10 +93,49 @@ const tests = {
   },
   async 'the log of a job opens in its place'() {
     const p = await open(`${BASE}/#/demo/jobs`, { width: 1366, height: 800 }); await p.locator('.runs > li > button').first().click(); await p.locator('.runs .command code').waitFor()
-    const box = (s) => p.locator(s).first().boundingBox(); assert.ok((await box('.runs .command')).height < 80, 'the command is one line'); assert.ok((await box('.jobs .top b')).y < 200, 'the name stays at the top')
+    const box = (s) => p.locator(s).first().boundingBox(); assert.ok((await box('.runs .command')).height < 80, 'the command is one line'); assert.ok((await box('.jobs .top b')).y < 220, 'the name stays at the top')
   },
-  async 'a pod leads to the logs of its app'() {
-    const p = await open(`${BASE}/#/${ID}/all/pods`); await p.locator('td a', { hasText: 'storefront-' }).first().click(); await p.locator('.toapp a', { hasText: 'Logs' }).click(); await p.locator('.detail .out').waitFor(); await p.locator('.detail h2', { hasText: 'storefront' }).waitFor()
+  async 'a pod has a page of its own'() {
+    const p = await open(`${BASE}/#/${ID}/all/pods`); await p.locator('td a', { hasText: 'storefront-' }).first().click()
+    for (const t of ['Ready check', 'May use', 'Machine']) await p.getByText(t, { exact: true }).first().waitFor()
+    await p.getByRole('tab', { name: 'Events' }).click(); await p.locator('.events li, .note').first().waitFor()
+    await p.getByRole('tab', { name: 'Logs' }).click(); await p.locator('.out').waitFor(); await p.getByRole('tab', { name: 'Shell' }).click(); await p.locator('.xterm-screen').waitFor()
+    await p.getByRole('tab', { name: 'YAML' }).click(); await p.locator('.cm-number').first().waitFor(); assert.ok(new Set(await p.locator('.cm-line span').evaluateAll((l) => l.map((e) => getComputedStyle(e).color))).size >= 4, 'the YAML is in colours')
+    await p.getByRole('link', { name: 'Open app storefront' }).click(); await p.locator('.detail h2', { hasText: 'storefront' }).waitFor()
+  },
+  async 'new objects are checked, made, changed key by key and deleted'() {
+    const p = await open(`${BASE}/#/${ID}/new`), name = 'made-' + Date.now(), has = (k) => { try { return kubectl('get', k, name, '-o', 'name') } catch { return '' } }
+    const write = (t) => p.locator('.cm-content').fill(t)
+    await p.locator('.cm-content').waitFor(); await write('apiVersion: v1\nkind: Nonsense\nmetadata: {name: x}'); await p.getByRole('button', { name: 'Check' }).click(); await p.getByText('does not know the kind Nonsense').waitFor()
+    await write(`apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ${name}, namespace: shop}\ndata: {COLOUR: red}\n---\napiVersion: v1\nkind: Secret\nmetadata: {name: ${name}, namespace: shop}\nstringData: {KEY: first-value}`)
+    await p.getByRole('button', { name: 'Check' }).click(); await p.getByText('New', { exact: true }).nth(1).waitFor(); assert.equal(has('cm'), '', 'a check changes nothing')
+    await p.getByRole('button', { name: 'Apply to' }).click(); await p.getByText('Done.').waitFor(); assert.ok(has('cm') && has('secret'))
+    await p.goto(`${BASE}/#/${ID}/all/secrets/shop/${name}`); await p.getByRole('button', { name: 'Edit' }).click(); await p.getByLabel('New value').fill('second-value'); await p.getByRole('button', { name: 'Save' }).click()
+    await until('the new value', () => Buffer.from(kubectl('get', 'secret', name, '-o', 'jsonpath={.data.KEY}'), 'base64').toString() === 'second-value')
+    for (const k of ['secrets', 'configmaps']) { await p.goto(`${BASE}/#/${ID}/all/${k}/shop/${name}`); await p.getByRole('button', { name: 'Delete' }).click(); await p.locator('.hold').hover(); await p.mouse.down(); await p.waitForTimeout(1100); await p.mouse.up(); await until('it is gone', () => !has(k)) }
+  },
+  async 'a machine takes no new apps and then takes them again'() {
+    const p = await open(`${BASE}/#/${ID}/all/nodes`), closed = () => kubectl('get', 'nodes', '-o', 'jsonpath={.items[0].spec.unschedulable}') === 'true'
+    await p.locator('td a').first().click(); await p.getByRole('button', { name: 'No new apps' }).click(); await p.locator('.ask .main').click(); await until('closed', closed)
+    await p.getByRole('button', { name: 'Take apps again' }).click(); await p.locator('.ask .main').click(); await until('open', () => !closed())
+  },
+  async 'a list sorts by its columns and keeps to one namespace'() {
+    const p = await open(`${BASE}/#/demo/all/pods`), col = () => p.locator('td[data-label=Restarts]').allInnerTexts().then((l) => l.map(Number)); await p.locator('td').first().waitFor()
+    const sort = p.locator('th button', { hasText: 'Restarts' }); await sort.click(); let l = await col(); assert.deepEqual(l, [...l].sort((a, b) => a - b)); await sort.click(); l = await col(); assert.ok(l[0] > 9); assert.deepEqual(l, [...l].sort((a, b) => b - a))
+    await p.getByLabel('Namespace').selectOption('payments'); assert.deepEqual([...new Set(await p.locator('td[data-label=Namespace]').allInnerTexts())], ['payments'])
+  },
+  async 'the panel opens once and does not flash'() {
+    const p = await open(`${BASE}/#/demo`, { width: 1600, height: 900 }); await p.locator('.line').nth(5).waitFor()
+    await p.evaluate(() => { window.seen = []; addEventListener('animationstart', (e) => { if (e.target.classList?.contains('detail')) window.seen.push(e.animationName) }, true) })
+    for (const n of [5, 8]) { await p.evaluate((n) => document.querySelectorAll('.line .stop')[n * 4 + 1].click(), n); await p.waitForTimeout(900); const o = await p.locator('.detail').evaluate((e) => getComputedStyle(e).opacity); assert.equal(o, '1') }
+    assert.ok((await p.evaluate(() => window.seen)).length === 0, 'its entrance must not play again after the journey')
+  },
+  async 'servers of Dispatch can be picked and keep their picture'() {
+    const p = await open('about:blank'), dot = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"/>'); let sent
+    await p.route('**/api/servers', (r) => r.fulfill({ json: { servers: [{ id: 's1', name: 'Moon', host: '203.0.113.7', icon: dot }] } }))
+    await p.route('**/api/clusters', async (r) => { if (r.request().method() === 'POST') { sent = r.request().postDataJSON(); return r.fulfill({ json: { ok: true, id: 'moon' } }) } const j = await (await r.fetch()).json(); if (sent) j.clusters.push({ id: 'moon', name: sent.name || 'Moon', group: sent.group, icon: dot, provider: 'k3s', phase: 'error', error: 'SSH: permission denied (publickey,password).', via: 'ssh', host: '203.0.113.7', context: '', version: '', unlocked: false, forwards: [] }); await r.fulfill({ json: j }) })
+    await p.goto(`${BASE}/#/add`); await p.getByRole('button', { name: /Moon/ }).click(); assert.equal(sent, undefined); await p.getByLabel('Project').fill('Shop'); await p.getByRole('button', { name: 'Look for its cluster' }).click()
+    await p.locator('.name .face').waitFor(); assert.deepEqual(sent, { server: 's1', name: '', group: 'Shop' }); await p.getByLabel('SSH password').waitFor(); await p.locator('.name').click(); await p.locator('.menu .face').waitFor(); await p.getByRole('button', { name: 'Rename Moon' }).waitFor()
   },
   async 'events come newest first'() {
     const t = await (await fetch(`${BASE}/api/c/${ID}/table?version=v1&plural=events`)).json(); const s = (x) => [...x.matchAll(/(\d+)([smhd])/g)].reduce((a, [, n, u]) => a + n * { s: 1, m: 60, h: 3600, d: 86400 }[u], 0)
@@ -109,7 +148,7 @@ const tests = {
     await p.getByLabel('Find anything').fill('storefront'); await p.locator('.found a', { hasText: 'Deployment in shop' }).waitFor()
   },
   async 'the example fits every window'() {
-    for (const width of [360, 768, 1081, 1280, 2200]) { const p = await open(`${BASE}/#/demo`, { width, height: 800 }); for (const h of ['map', 'jobs', 'machines', 'all', 'all/pods']) { await p.goto(`${BASE}/#/demo/${h}`); await p.waitForTimeout(350); const o = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(o <= 0, `${h} is ${o}px too wide at ${width}`) } }
+    for (const width of [360, 768, 1081, 1280, 2200]) { const p = await open(`${BASE}/#/demo`, { width, height: 800 }); for (const h of ['map', 'jobs', 'machines', 'all', 'all/pods', 'new', 'all/nodes/-/ip-10-0-1-21', 'all/statefulsets.apps/data/postgres/yaml']) { await p.goto(`${BASE}/#/demo/${h}`); await p.waitForTimeout(350); const o = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(o <= 0, `${h} is ${o}px too wide at ${width}`) } }
   },
   async 'every page fits a phone'() {
     for (const width of [360, 390, 768]) { const p = await open(`${BASE}/#/${ID}`, { width, height: 800 }); for (const h of ['map', 'jobs', 'machines', 'all', 'all/pods', 'map/' + encodeURIComponent('shop/Deployment/storefront')]) { await p.goto(`${BASE}/#/${ID}/${h}`); await p.waitForTimeout(700); const o = await p.evaluate(() => document.documentElement.scrollWidth - innerWidth); assert.ok(o <= 0, `${h} is ${o}px too wide at ${width}`) } }

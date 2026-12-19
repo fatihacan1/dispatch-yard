@@ -22,8 +22,11 @@ broken, the row is cut exactly there, and one plain sentence says why.
   old one is gone.
 - **The command behind every button.** Restart, number of copies, going back to an earlier version, replacing a pod: you see what will
   happen and the `kubectl` command for it before you say yes.
-- **Logs** of all copies in one place, also from before a crash. **A shell** inside a pod. **Settings** from ConfigMaps and Secrets. **YAML**
-  to read and edit.
+- **Logs** of all copies in one place, also from before a crash. **A shell** inside a pod. **Settings** from ConfigMaps and Secrets, changed
+  key by key. What Kubernetes said about an app, what each version changed, its limits and health checks, and its load of the last hours.
+- **YAML in a real editor**: colours, folding, search, completion, mistakes marked while you type, and the changed lines before you save.
+- **Make and delete.** *New* takes YAML like `kubectl apply`. The cluster checks it first and the page shows what would change. Any object can be
+  deleted, and a machine can be emptied before a restart.
 - **Jobs** with their timetable in words, their last runs and their logs, and a button to run one now.
 - **Resources.** Every kind the cluster knows, your own CRDs included, sorted by purpose and counted. One search finds pods, apps,
   addresses and volumes. Lists have the same columns `kubectl get` prints.
@@ -54,7 +57,8 @@ In Dispatch, add it by hand as a tool (`~/.dispatch/custom-tools.json`):
 
 ## Add a cluster
 
-**Your own server** (k3s, RKE2, kubeadm): press the name at the top, then *Add a cluster*, and give its SSH address. Yard reads the
+**Your own server** (k3s, RKE2, kubeadm): press the name at the top, then *Add a cluster*. Servers you keep in Dispatch are listed there with
+their pictures; for another one give its SSH address. Yard reads the
 kubeconfig over SSH and talks to the cluster through a tunnel, so port 6443 stays closed to the internet.
 
 **AWS, Azure, Google Cloud**: the same page shows the one command that adds the cluster to your kubeconfig. Every context in it appears by
@@ -71,6 +75,7 @@ only be set in the file: `sshOpts` (extra arguments for `ssh`) and `kubeconfigCo
   own header.
 - **Secrets stay in the cluster** until you press *Show* on one key. Their values are left out of the YAML too.
 - **Kubeconfigs from servers are kept in memory only**, and one that wants to start a program on your computer is refused.
+- **SSH passwords** are asked for on the page when a server wants one, and kept in memory only. The ones saved in Dispatch are not opened.
 - **No telemetry, no account.** Besides your clusters it contacts nothing, with one exception: when a database has a public port, it tries
   that port once every five minutes to tell you whether it really answers.
 
@@ -106,7 +111,7 @@ kubectl delete namespace shop
 
 Logos of other products belong to their owners; the files come from [Devicon](https://devicon.dev) (MIT), [Simple Icons](https://simpleicons.org) (CC0) and
 [gilbarbara/logos](https://github.com/gilbarbara/logos) (CC0). Fonts: Schibsted Grotesk, IBM Plex Sans and Spline Sans Mono (OFL). [Preact](https://preactjs.com),
-[htm](https://github.com/developit/htm) (Apache-2.0) and [xterm.js](https://xtermjs.org) (MIT) are in `web/vendor`. Their
+[htm](https://github.com/developit/htm) (Apache-2.0) [xterm.js](https://xtermjs.org) (MIT) and [CodeMirror](https://codemirror.net) (MIT, built in `tools/editor`) are in `web/vendor`. Their
 licenses are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## License

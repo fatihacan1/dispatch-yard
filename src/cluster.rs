@@ -3,7 +3,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use kube::{Client, Config, config::{KubeConfigOptions, Kubeconfig}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap}, path::PathBuf, process::Stdio, sync::{Arc, Mutex, RwLock}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, HashMap, VecDeque}, path::PathBuf, process::Stdio, sync::{Arc, Mutex, RwLock}, time::{Duration, Instant}};
 use tokio::{io::AsyncReadExt, net::{TcpListener, TcpStream}, process::{Child, ChildStdin, Command}, sync::Notify};
 
 /// One entry of data/clusters.json.
@@ -14,6 +14,9 @@ pub struct Def {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub group: String,
+    /// The server in Dispatch it came from; its picture stands for the cluster.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub server: String,
     /// SSH target (user@host). Empty for a cluster of this computer's own kubeconfig.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ssh: String,
@@ -38,12 +41,17 @@ pub struct Def {
 #[derive(Default)]
 struct Link { phase: &'static str, error: String, version: String, client: Option<Client> }
 
+type Sample = (u64, HashMap<String, (f64, f64)>);
 pub struct Cluster {
     def: RwLock<Def>,
     link: RwLock<Link>,
     wake: Notify,
     pub cache: Mutex<HashMap<String, (Instant, Value)>>,
     pub forwards: Mutex<BTreeMap<u16, crate::forward::Forward>>,
+    /// Load of the last three hours, one figure a minute. Only in memory.
+    load: Mutex<VecDeque<Sample>>,
+    /// The SSH password, if the server wants one. Only in memory.
+    password: Mutex<String>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -51,14 +59,15 @@ impl Drop for Cluster { fn drop(&mut self) { if let Some(t) = self.task.lock().u
 
 impl Cluster {
     fn start(def: Def) -> Arc<Self> {
-        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), cache: Default::default(), forwards: Default::default(), task: Default::default() });
+        let c = Arc::new(Cluster { def: RwLock::new(def), link: RwLock::new(Link { phase: "connecting", ..Default::default() }), wake: Notify::new(), cache: Default::default(), forwards: Default::default(), load: Default::default(), password: Default::default(), task: Default::default() });
         let weak = Arc::downgrade(&c);
         *c.task.lock().unwrap() = Some(tokio::spawn(async move {
             let mut wait = 2;
             loop {
                 let Some(c) = weak.upgrade() else { return };
                 let def = c.def();
-                let outcome = connect(&def).await;
+                let password = c.password.lock().unwrap().clone();
+                let outcome = connect(&def, &password).await;
                 let mut tunnel = match outcome {
                     Ok((client, version, tunnel)) => { wait = 2; *c.link.write().unwrap() = Link { phase: "ready", error: String::new(), version, client: Some(client) }; tunnel }
                     Err(e) => {
@@ -69,7 +78,8 @@ impl Cluster {
                     }
                 };
                 // Stay until the tunnel ends, the cluster stops answering, or the user asks for a reconnect.
-                let mut misses = 0;
+                let (mut misses, mut turn) = (0, 0u32);
+                c.measure().await;
                 loop {
                     let gone = async { match &mut tunnel { Some(t) => { let _ = t.ssh.wait().await; } None => std::future::pending().await } };
                     tokio::select! {
@@ -79,6 +89,8 @@ impl Cluster {
                             let Some(client) = c.link.read().unwrap().client.clone() else { break };
                             match tokio::time::timeout(Duration::from_secs(8), client.apiserver_version()).await { Ok(Ok(_)) => misses = 0, _ => misses += 1 }
                             if misses >= 2 { break }
+                            turn += 1;
+                            if turn.is_multiple_of(4) { c.measure().await }
                         }
                     }
                 }
@@ -90,6 +102,7 @@ impl Cluster {
     }
     pub fn def(&self) -> Def { self.def.read().unwrap().clone() }
     pub fn retry(&self) { self.wake.notify_one() }
+    pub fn use_password(&self, p: String) { *self.password.lock().unwrap() = p; self.retry() }
     pub fn client(&self) -> Result<Client> {
         let l = self.link.read().unwrap();
         l.client.clone().ok_or_else(|| if l.error.is_empty() { anyhow!("Still connecting to this cluster.") } else { anyhow!("{}", l.error) })
@@ -99,11 +112,31 @@ impl Cluster {
         if !self.def.read().unwrap().unlocked { bail!("This cluster is locked. Unlock it first to change something.") }
         self.client()
     }
+    /// After a change: the next look at the map asks the cluster again.
+    pub fn forget(&self) { let mut c = self.cache.lock().unwrap(); c.remove("map"); c.remove("counts"); }
+    async fn measure(&self) {
+        let Ok(client) = self.client() else { return };
+        let Ok(now) = tokio::time::timeout(Duration::from_secs(10), crate::map::usage(&client)).await else { return };
+        if now.is_empty() { return }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut l = self.load.lock().unwrap();
+        l.push_back((at, now.into_iter().map(|(k, c, m)| (k, (c, m))).collect()));
+        while l.len() > 180 { l.pop_front(); }
+    }
+    /// [time, cores, bytes] for some pods of a namespace together, or for a machine when the namespace is empty.
+    pub fn load(&self, ns: &str, names: &str) -> Value {
+        let keys: Vec<String> = names.split(',').map(|n| format!("{ns}/{n}")).collect();
+        let l = self.load.lock().unwrap();
+        l.iter().filter_map(|(at, all)| {
+            let hit: Vec<_> = keys.iter().filter_map(|k| all.get(k)).collect();
+            (!hit.is_empty()).then(|| json!([at, hit.iter().map(|h| h.0).sum::<f64>(), hit.iter().map(|h| h.1).sum::<f64>()]))
+        }).collect()
+    }
     pub fn version(&self) -> String { self.link.read().unwrap().version.clone() }
     pub fn json(&self) -> Value {
         let (d, l) = (self.def(), self.link.read().unwrap());
         let forwards: Vec<Value> = self.forwards.lock().unwrap().values().map(|f| f.json()).collect();
-        json!({ "id": d.id, "name": d.name, "group": d.group, "via": if d.ssh.is_empty() { "kubeconfig" } else { "ssh" }, "host": d.ssh.rsplit('@').next().unwrap_or(""), "context": d.context,
+        json!({ "id": d.id, "name": d.name, "group": d.group, "icon": crate::servers::picture(&d.server), "via": if d.ssh.is_empty() { "kubeconfig" } else { "ssh" }, "host": d.ssh.rsplit('@').next().unwrap_or(""), "context": d.context,
             "unlocked": d.unlocked, "phase": l.phase, "error": l.error, "version": l.version, "provider": provider(&l.version, &d), "forwards": forwards })
     }
 }
@@ -165,6 +198,7 @@ impl Registry {
     pub fn get(&self, id: &str) -> Result<Arc<Cluster>> { self.map.read().unwrap().get(id).cloned().ok_or_else(|| anyhow!("There is no cluster with the id {id}.")) }
     pub fn add(&self, mut d: Def) -> Result<String> {
         d.ssh_opts.clear(); d.kubeconfig_command.clear(); d.unlocked = false; d.hidden = false;
+        crate::servers::fill(&mut d)?;
         d.name = d.name.trim().to_string();
         if d.name.is_empty() { bail!("Give the cluster a name.") }
         if d.ssh.is_empty() { bail!("Give the SSH address of the server, like root@203.0.113.10.") }
@@ -213,8 +247,8 @@ fn short_context(c: &str) -> String {
     if c == "docker-desktop" { "Docker Desktop".into() } else if c.starts_with("arn:") { c.rsplit('/').next().unwrap_or(c).into() } else if c.starts_with("gke_") { c.rsplit('_').next().unwrap_or(c).into() } else { c.into() }
 }
 
-async fn connect(d: &Def) -> Result<(Client, String, Option<Tunnel>)> {
-    let (mut kc, tunnel) = if d.ssh.is_empty() { (Kubeconfig::read().context("The kubeconfig of this computer could not be read")?, None) } else { let (k, t) = open_tunnel(d).await?; (k, Some(t)) };
+async fn connect(d: &Def, password: &str) -> Result<(Client, String, Option<Tunnel>)> {
+    let (mut kc, tunnel) = if d.ssh.is_empty() { (Kubeconfig::read().context("The kubeconfig of this computer could not be read")?, None) } else { let (k, t) = open_tunnel(d, password).await?; (k, Some(t)) };
     let context = if d.context.is_empty() { kc.current_context.take() } else { Some(d.context.clone()) };
     let mut config = Config::from_custom_kubeconfig(kc, &KubeConfigOptions { context, ..Default::default() }).await.context("The kubeconfig could not be used")?;
     config.connect_timeout = Some(Duration::from_secs(8));
@@ -226,9 +260,14 @@ async fn connect(d: &Def) -> Result<(Client, String, Option<Tunnel>)> {
 
 const FIND_KUBECONFIG: &str = "cat /etc/rancher/k3s/k3s.yaml 2>/dev/null || sudo -n cat /etc/rancher/k3s/k3s.yaml 2>/dev/null || cat /etc/rancher/rke2/rke2.yaml 2>/dev/null || cat /etc/kubernetes/admin.conf 2>/dev/null || sudo -n cat /etc/kubernetes/admin.conf 2>/dev/null || cat ~/.kube/config";
 
-fn ssh(d: &Def) -> Command {
+/// With a password, ssh asks this very program for it (see main), because it reads none from its input.
+fn ssh(d: &Def, password: &str) -> Command {
     let mut c = Command::new("ssh");
-    c.args(["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ExitOnForwardFailure=yes"]);
+    c.args(["-T", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ExitOnForwardFailure=yes"]);
+    match std::env::current_exe() {
+        Ok(me) if !password.is_empty() => { c.args(["-o", "NumberOfPasswordPrompts=1"]).env("SSH_ASKPASS", me).env("SSH_ASKPASS_REQUIRE", "force").env("DISPLAY", "yard").env("YARD_ANSWER", password); }
+        _ => { c.args(["-o", "BatchMode=yes"]); }
+    }
     if let Some(p) = d.ssh_port { c.args(["-p", &p.to_string()]); }
     if !d.ssh_key.is_empty() { c.args(["-i", &d.ssh_key, "-o", "IdentitiesOnly=yes"]); }
     c.args(&d.ssh_opts).kill_on_drop(true).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -236,9 +275,9 @@ fn ssh(d: &Def) -> Command {
     c
 }
 
-async fn open_tunnel(d: &Def) -> Result<(Kubeconfig, Tunnel)> {
+async fn open_tunnel(d: &Def, password: &str) -> Result<(Kubeconfig, Tunnel)> {
     let find = if d.kubeconfig_command.is_empty() { FIND_KUBECONFIG } else { &d.kubeconfig_command };
-    let out = tokio::time::timeout(Duration::from_secs(30), ssh(d).stdin(Stdio::null()).args(["--", &d.ssh, find]).output()).await.map_err(|_| anyhow!("SSH did not answer within 30 seconds."))?.context("The ssh program could not be started")?;
+    let out = tokio::time::timeout(Duration::from_secs(30), ssh(d, password).stdin(Stdio::null()).args(["--", &d.ssh, find]).output()).await.map_err(|_| anyhow!("SSH did not answer within 30 seconds."))?.context("The ssh program could not be started")?;
     let text = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() || text.trim().is_empty() {
         let e = String::from_utf8_lossy(&out.stderr); let e = e.trim();
@@ -255,7 +294,7 @@ async fn open_tunnel(d: &Def) -> Result<(Kubeconfig, Tunnel)> {
     let (host, port) = (url.host().unwrap_or("127.0.0.1").to_string(), url.port_u16().unwrap_or(443));
     let local = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
     // `cat` waits on our pipe, so the tunnel also ends by itself when Yard is killed.
-    let mut child = ssh(d).stdin(Stdio::piped()).args(["-L", &format!("127.0.0.1:{local}:{host}:{port}"), "--", &d.ssh, "cat"]).spawn()?;
+    let mut child = ssh(d, password).stdin(Stdio::piped()).args(["-L", &format!("127.0.0.1:{local}:{host}:{port}"), "--", &d.ssh, "cat"]).spawn()?;
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         if child.try_wait()?.is_some() { let mut e = String::new(); if let Some(s) = &mut child.stderr { let _ = s.read_to_string(&mut e).await; } bail!("SSH tunnel: {}", e.trim().lines().last().unwrap_or("closed")) }

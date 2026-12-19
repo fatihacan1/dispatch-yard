@@ -14,6 +14,9 @@ LOOK
   GET  /api/c/<id>/counts           how many objects of every kind
   GET  /api/c/<id>/table?group=&version=v1&plural=pods[&ns=]                     what "kubectl get" prints
   GET  /api/c/<id>/yaml?group=apps&version=v1&plural=deployments&ns=&name=       values of Secrets are hidden
+  GET  /api/c/<id>/object?group=&version=v1&plural=pods&ns=&name=                the same as JSON
+  GET  /api/c/<id>/events?ns=&names=a,b    what Kubernetes said about these objects, newest first
+  GET  /api/c/<id>/load?ns=&names=a,b      [time, cores, bytes] of these pods together, a minute apart; a machine: ns empty
   GET  /api/c/<id>/helm             installed Helm releases
   GET  /api/c/<id>/history?ns=&name=        earlier versions of a deployment
   GET  /api/c/<id>/config?kind=ConfigMap|Secret&ns=&name=
@@ -25,9 +28,15 @@ OPEN A SERVICE ON THIS COMPUTER (allowed while locked; changes nothing in the cl
 CHANGE (the cluster must be unlocked)
   POST /api/c/<id>/act              {"verb":"restart|scale|undo|run|pause|resume|delete","kind":"Deployment","ns":"","name":"","replicas":2}
   PUT  /api/c/<id>/yaml?...         body: the whole object as YAML
+  POST /api/c/<id>/apply            {"yaml":"...","ns":"shop","dry":true}    like "kubectl apply"; dry only asks what would happen (allowed while locked)
+  DELETE /api/c/<id>/object?...     the object, with what belongs to it
+  PUT  /api/c/<id>/config           {"kind":"ConfigMap|Secret","ns":"","name":"","key":"","value":""}    without a value the key is removed
+  POST /api/c/<id>/machine          {"name":"","verb":"cordon|uncordon|drain"}
 
 CLUSTERS
   POST   /api/clusters              {"name":"Shop","ssh":"root@203.0.113.10","sshPort":22,"sshKey":"C:/keys/id","group":"Work"}
+                                    or {"server":"<id from GET /api/servers>","name":""}: a server the user keeps in Dispatch. Agents: ask the user first.
+  PATCH  /api/clusters/<id>         {"name":"","group":""}
   DELETE /api/clusters/<id>         forgets the cluster here; nothing happens to the cluster itself
   POST   /api/clusters/<id>/retry   connects again now
 Contexts of this computer's kubeconfig (EKS, AKS, GKE, Docker Desktop, ...) appear by themselves.

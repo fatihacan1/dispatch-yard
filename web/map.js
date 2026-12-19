@@ -1,5 +1,6 @@
 // The map: every app is a line, every Kubernetes object on its way is a station.
-import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, STATE, bytes, count } from '/lib.js'
+import { html, useState, useEffect, cores, api, go, link, color, tech, Logo, Icon, Copy, Note, reason, STATE, bytes, count, ago } from '/lib.js'
+import { page } from '/object.js'
 
 /** The stations of one app, in the order a visitor passes them. */
 export function stations(l, forwards = []) {
@@ -110,13 +111,14 @@ function say(a) {
 }
 const where = (c, a) => a.code === 'job' ? link(c.id, 'jobs') : a.node ? link(c.id, 'machines') : a.code === 'dead-address' ? '' : link(c.id, 'map', `${a.ns}/${a.kind}/${a.app}`)
 
-function Problems({ c, list }) {
-  const [all, set] = useState(false)
+function Problems({ c, list, events }) {
+  const [all, set] = useState(false), [more, show] = useState(false)
   const shown = all ? list : list.slice(0, 4)
-  return html`<section class="problems"><h2>${count(list.length, 'thing needs', 'things need')} a look</h2>
+  return html`<section class="problems"><h2>${list.length ? `${count(list.length, 'thing needs', 'things need')} a look` : 'Nothing is broken right now'}</h2>
     <ul>${shown.map((a, i) => { const [title, text] = say(a); const to = where(c, a); const body = html`<span class=${'mark ' + a.level}><${Icon} name=${a.level === 'down' ? 'close' : 'clock'} size="16" /></span><span><span class="said">${title}</span><small>${text}</small></span>`
       return html`<li key=${i}>${to ? html`<a href=${to}>${body}</a>` : html`<div>${body}</div>`}</li>` })}</ul>
-    ${list.length > 4 && html`<button class="text" onClick=${() => set(!all)}>${all ? 'Show fewer' : `Show all ${list.length}`}</button>`}
+    <div class="row">${list.length > 4 && html`<button class="text" onClick=${() => set(!all)}>${all ? 'Show fewer' : `Show all ${list.length}`}</button>`}${events.length > 0 && html`<button class="text" aria-expanded=${more} onClick=${() => show(!more)}>${more ? 'Hide the warnings' : 'Latest warnings from Kubernetes'}</button>`}</div>
+    ${more && html`<${Warnings} c=${c} list=${events.slice(0, 12)} />`}
   </section>`
 }
 
@@ -144,16 +146,17 @@ export function MapView({ c, m, refresh }) {
   const [system, show] = useState(false)
   const hit = (l) => !find || [l.name, l.ns, l.kind, ...l.images, ...l.doors.map((d) => d.host), ...l.services.map((s) => s.name)].join(' ').toLowerCase().includes(find.toLowerCase())
   const own = m.lines.filter((l) => !l.system), theirs = m.lines.filter((l) => l.system)
-  const all = system ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort()
+  const all = system || ns && !own.some((l) => l.ns === ns) ? m.lines : own, spaces = [...new Set(all.map((l) => l.ns))].sort(), every = [...new Set(m.lines.map((l) => l.ns))].sort()
   const list = all.filter((l) => hit(l) && (!ns || l.ns === ns))
   const groups = wide ? spaces.map((s) => [s, list.filter((l) => l.ns === s)]).filter(([, l]) => l.length) : [['', list]]
   return html`
     <${Pulse} c=${c} m=${m} own=${own} />
-    ${m.alerts.length > 0 && html`<${Problems} c=${c} list=${m.alerts} />`}
+    ${m.alerts.length + m.events.length > 0 && html`<${Problems} c=${c} list=${m.alerts} events=${m.events} />`}
     <div class="bar"><h2>${count(own.filter((l) => l.state !== 'dead').length, 'app')}${own.some((l) => l.state === 'dead') && html`<small>and ${count(own.filter((l) => l.state === 'dead').length, 'address', 'addresses')} that ${own.filter((l) => l.state === 'dead').length === 1 ? 'leads' : 'lead'} nowhere</small>`}</h2>
-      ${spaces.length > 1 && html`<select aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${spaces.map((s) => html`<option>${s}</option>`)}</select>`}
+      <select class="keep" aria-label="Namespace" value=${ns} onChange=${(e) => pick(e.target.value)}><option value="">All namespaces</option>${every.map((s) => html`<option key=${s} value=${s}>${s}</option>`)}</select>
       <label class="find"><${Icon} name="search" size="18" /><input type="search" placeholder="App, address or image" value=${find} onInput=${(e) => set(e.target.value)} aria-label="Find an app" /></label>
       ${theirs.length > 0 && html`<label class="switch"><input type="checkbox" checked=${system} onChange=${() => show(!system)} /><i></i><span>System apps</span></label>`}
+      <a class="plainbtn" href=${link(c.id, 'new')}>New</a>
     </div>
     <div class="head" aria-hidden="true"><span><b>App</b></span>${COLUMNS.map(([k, w, term]) => html`<span key=${k}><b>${w}</b> ${term}</span>`)}<span class="use"><b>CPU</b><b>Memory</b></span></div>
     ${list.length ? groups.map(([s, ls]) => html`<section class="space" key=${s}>${s && html`<h3>${s}<span>${ls.length}</span></h3>`}<ul class="lines">${ls.map((l, n) => html`<${App} key=${l.id} c=${c} l=${l} n=${n} refresh=${refresh} />`)}</ul></section>`)
@@ -161,3 +164,5 @@ export function MapView({ c, m, refresh }) {
     ${m.unread.length > 0 && html`<p class="aside">This sign-in may not read: ${m.unread.map((u) => u.kind).join(', ')}.</p>`}`
 }
 export { STATE }
+
+export const Warnings = ({ c, list }) => html`<table class="warns list"><thead><tr><th>When</th><th>Object</th><th>What happened</th><th>Times</th></tr></thead><tbody>${list.map((e, i) => { const to = page(c, e.kind, e.kind === 'Node' ? '' : e.ns, e.name, 'events'); return html`<tr key=${i}><td data-label="When">${ago(e.at)} ago</td><td data-label="Object" class="named">${to ? html`<a href=${to} title=${e.name}>${e.name}</a>` : html`<b title=${e.name}>${e.name}</b>`}</td><td data-label="What happened" title=${e.message}>${e.message}</td><td data-label="Times">${e.count || 1}</td></tr>` })}</tbody></table>`

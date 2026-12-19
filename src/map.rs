@@ -374,10 +374,7 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
     jobs.extend(all(raw, "jobs").filter(|j| owner(j).0 != "CronJob").map(|j| json!({ "ns": ns(j), "name": name(j), "kind": "Job", "system": SYSTEM.contains(&ns(j)), "runs": [run_json(j, &pods)] })));
     for j in jobs.iter().filter(|j| str_at(j, "/runs/0/state") == "failed") { alerts.push(json!({ "code": "job", "level": "warn", "ns": j["ns"], "name": j["name"], "kind": j["kind"] })) }
 
-    let mut events: Vec<Value> = all(raw, "events").map(|e| {
-        let at = [&e["lastTimestamp"], &e["eventTime"], &e["metadata"]["creationTimestamp"]].into_iter().find(|t| t.is_string());
-        json!({ "ns": ns(e), "kind": e["involvedObject"]["kind"], "name": e["involvedObject"]["name"], "reason": e["reason"], "message": e["message"], "count": e["count"], "at": at })
-    }).collect();
+    let mut events: Vec<Value> = all(raw, "events").map(event_json).collect();
     events.sort_by(|a, b| str_at(b, "/at").cmp(str_at(a, "/at")));
     events.truncate(80);
 
@@ -398,6 +395,21 @@ pub fn shape(raw: &Raw, usage: &Value) -> Value {
 fn percent(used: &Value, size: &Value, from: f64) -> Option<f64> {
     let (u, s) = (used.as_f64()?, size.as_f64()?);
     (s > 0.0 && u / s * 100.0 > from).then(|| (u / s * 100.0).round())
+}
+
+pub fn event_json(e: &Value) -> Value {
+    let at = [&e["lastTimestamp"], &e["eventTime"], &e["metadata"]["creationTimestamp"]].into_iter().find(|t| t.is_string());
+    json!({ "ns": ns(e), "type": e["type"], "kind": e["involvedObject"]["kind"], "name": e["involvedObject"]["name"], "reason": e["reason"], "message": e["message"], "count": e["count"], "at": at })
+}
+
+/// What every pod and machine uses right now, as ("shop/web-1" or "/machine", cores, bytes).
+pub async fn usage(cl: &Client) -> Vec<(String, f64, f64)> {
+    let (pods, nodes) = tokio::join!(get(cl, "/apis/metrics.k8s.io/v1beta1/pods"), get(cl, "/apis/metrics.k8s.io/v1beta1/nodes"));
+    let sum = |m: &Value, k: &str| arr(m, "/containers").map(|c| quantity(str_at(c, &format!("/usage/{k}")))).sum::<f64>();
+    let mut out = vec![];
+    for m in pods.iter().flat_map(crate::k8s::items) { out.push((format!("{}/{}", ns(m), name(m)), sum(m, "cpu"), sum(m, "memory"))) }
+    for m in nodes.iter().flat_map(crate::k8s::items) { out.push((format!("/{}", name(m)), quantity(str_at(m, "/usage/cpu")), quantity(str_at(m, "/usage/memory")))) }
+    out
 }
 
 fn node_json(n: &Value, raw: &Raw, usage: &Value, alerts: &mut Vec<Value>) -> Value {

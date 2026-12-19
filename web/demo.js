@@ -142,6 +142,49 @@ const T = {
 const ALONE = ['persistentvolumes', 'storageclasses', 'clusterroles', 'clusterrolebindings', 'nodes', 'namespaces', 'customresourcedefinitions', 'ingressclasses', 'priorityclasses']
 const HELM = [['argocd', 'platform', 'argo-cd', '9.4.1', 12], ['cert-manager', 'cert-manager', 'cert-manager', '1.20.0', 5], ['cilium', 'kube-system', 'cilium', '1.19.2', 8], ['grafana', 'monitoring', 'grafana', '11.2.0', 21], ['prometheus', 'monitoring', 'kube-prometheus-stack', '82.1.0', 17], ['rabbitmq', 'messaging', 'rabbitmq', '17.0.3', 4], ['vault', 'platform', 'vault', '0.33.0', 3]]
 
+// ---- the objects themselves, made up from the same shop
+const podSpec = (l) => ({
+  serviceAccountName: l.name,
+  containers: [{
+    name: l.name, image: l.images[0], ...(l.services.length && { ports: [{ name: 'main', containerPort: l.services[0].ports[0].port }] }),
+    env: [{ name: 'LOG_LEVEL', valueFrom: { configMapKeyRef: { name: `${l.name}-settings`, key: 'LOG_LEVEL' } } }],
+    resources: { requests: { cpu: '100m', memory: '256Mi' }, limits: { memory: '512Mi' } },
+    ...(l.services.length && { readinessProbe: { httpGet: { path: '/healthz', port: 'main' }, periodSeconds: 10, failureThreshold: 3 }, livenessProbe: { httpGet: { path: '/healthz', port: 'main' }, periodSeconds: 20, failureThreshold: 5 } }),
+    ...(l.disks.length && { volumeMounts: [{ name: 'data', mountPath: '/data' }] }),
+  }],
+})
+function thing(plural, ns, name) {
+  const [kind, group] = T[plural] || [], owner = lines.find((l) => l.pods.some((p) => p.name === name)), pod = owner?.pods.find((p) => p.name === name)
+  const l = lines.find((l) => l.kind === kind && l.ns === ns && l.name === name) || lines.find((l) => l.ns === ns && (l.name === name || l.disks.some((d) => d.name === name) || `${l.name}-settings` === name)), n = nodes.find((n) => n.name === name), j = jobs.find((j) => j.name === name)
+  const o = { apiVersion: (group ? group + '/' : '') + 'v1', kind, metadata: { name, ...(ns && { namespace: ns }), labels: { app: owner?.name || name }, creationTimestamp: pod?.created || l?.created || back(90000) } }
+  if (plural === 'pods' && pod) {
+    if (owner.kind !== 'Pod') o.metadata.ownerReferences = [{ kind: owner.kind === 'Deployment' ? 'ReplicaSet' : owner.kind, name: owner.kind === 'Deployment' ? name.replace(/-\w+$/, '') : owner.name, controller: true }]
+    const ill = pod.reason && pod.reason !== 'OOMKilled', exit = { reason: pod.reason === 'OOMKilled' ? 'OOMKilled' : 'Error', exitCode: pod.reason === 'OOMKilled' ? 137 : 1, finishedAt: back(4) }
+    o.spec = { nodeName: pod.node, ...podSpec(owner) }
+    o.status = { phase: pod.phase, qosClass: 'Burstable', podIP: '10.0.2.' + (name.charCodeAt(name.length - 1) + 20), containerStatuses: [{ name: owner.name, ready: pod.ready, restartCount: pod.restarts, state: ill ? { waiting: { reason: pod.reason } } : { running: { startedAt: pod.created } }, ...(pod.restarts && { lastState: { terminated: exit } }) }] }
+  } else if (l && ['deployments', 'statefulsets', 'daemonsets'].includes(plural)) {
+    o.spec = { ...(plural !== 'daemonsets' && { replicas: l.want }), selector: { matchLabels: { app: name } }, template: { metadata: { labels: { app: name } }, spec: podSpec(l) } }; o.status = { readyReplicas: l.ready, replicas: l.want }
+  } else if (l?.services[0] && plural === 'services') o.spec = { type: 'ClusterIP', clusterIP: l.services[0].ip, selector: { app: l.name }, ports: l.services[0].ports.map((p) => ({ name: p.name, port: p.port, targetPort: p.target, protocol: 'TCP' })) }
+  else if (l?.doors[0] && plural === 'ingresses') o.spec = { ingressClassName: 'alb', rules: l.doors.map((d) => ({ host: d.host, http: { paths: [{ path: d.path, pathType: 'Prefix', backend: { service: { name: d.service, port: { number: d.port } } } }] } })) }
+  else if (l?.disks[0] && plural === 'persistentvolumeclaims') { o.spec = { accessModes: ['ReadWriteOnce'], storageClassName: 'gp3', resources: { requests: { storage: l.disks[0].size / GB + 'Gi' } } }; o.status = { phase: 'Bound', capacity: { storage: l.disks[0].size / GB + 'Gi' } } }
+  else if (plural === 'configmaps') o.data = { LOG_LEVEL: 'info', REGION: 'eu-central-1', FEATURE_FLAGS: 'new-checkout,fast-search' }
+  else if (plural === 'secrets') { o.type = 'Opaque'; o.data = { PASSWORD: '(hidden)', USERNAME: '(hidden)' } }
+  else if (n) { o.spec = { podCIDR: '10.0.0.0/24' }; o.status = { nodeInfo: { osImage: n.os, kubeletVersion: n.kubelet }, capacity: { cpu: String(n.cpuTotal), memory: n.memTotal / GB + 'Gi', pods: '58' } } }
+  else if (j && plural === 'cronjobs') o.spec = { schedule: j.schedule, suspend: j.paused, concurrencyPolicy: 'Forbid', jobTemplate: { spec: { template: { spec: { restartPolicy: 'Never', containers: [{ name, image: 'busybox:1.37', command: ['sh', '-c', './run.sh'] }] } } } } }
+  return o
+}
+const word = (v) => typeof v !== 'string' ? String(v) : v === '' || /^[\d*&!%@`{[]|: | #|^(true|false|null|yes|no)$/.test(v) ? JSON.stringify(v) : v
+function yaml(v, pad = '') {
+  if (Array.isArray(v)) return v.map((x) => x && typeof x === 'object' ? `${pad}- ${yaml(x, pad + '  ').trimStart()}` : `${pad}- ${word(x)}\n`).join('')
+  return Object.entries(v).map(([k, x]) => x && typeof x === 'object' ? `${pad}${k}:\n${yaml(x, Array.isArray(x) ? pad : pad + '  ')}` : `${pad}${k}: ${word(x)}\n`).join('')
+}
+const CALM = [['Normal', 'Scheduled', 'Successfully assigned the pod to a machine', 1, 47], ['Normal', 'Pulled', 'Container image already present on machine', 1, 46], ['Normal', 'Started', 'Started container', 1, 46]]
+const said = (names) => [...events.filter((e) => names.includes(e.name)).map((e) => ({ ...e, type: 'Warning' })), ...CALM.map(([type, reason, message, count, at]) => ({ type, reason, message, count, kind: 'Pod', name: names.find((n) => lines.some((l) => l.pods.some((p) => p.name === n))) || names[0], at: back(at) }))].sort((a, b) => a.at < b.at ? 1 : -1)
+function usage(names) {
+  const p = lines.flatMap((l) => l.pods).filter((p) => names.includes(p.name)), n = nodes.find((n) => n.name === names[0]), cpu = n ? n.cpu : p.reduce((a, p) => a + (p.cpu || 0), 0), mem = n ? n.mem : p.reduce((a, p) => a + (p.mem || 0), 0)
+  return mem ? Array.from({ length: 120 }, (_, i) => { const w = Math.sin(i / 17) * .16 + Math.sin(i / 5.3) * .06; return [Math.floor(NOW / 1000) - (119 - i) * 60, cpu * (i === 119 ? 1 : 1 + w * 2), mem * (i === 119 ? 1 : 1 + w * .5 - (119 - i) * .0008)] }) : []
+}
+
 export const DEMO = { id: 'demo', name: 'Example', group: 'To look around', provider: 'aws', phase: 'ready', error: '', via: 'demo', context: '', host: '', version: 'v1.34.2', unlocked: false, forwards: [{ ns: 'data', service: 'postgres', port: 5432, local: 5432, error: '' }] }
 
 /** Answers like the server would. */
@@ -151,15 +194,23 @@ export function answer(path, method, body) {
   if (what === 'open') { DEMO.forwards = [...DEMO.forwards, { ...body, local: body.port < 1024 ? 8000 + body.port : body.port, error: '' }]; return { ok: true } }
   if (what.startsWith('open/')) { DEMO.forwards = DEMO.forwards.filter((f) => f.local !== +what.slice(5)); return { ok: true } }
   if (what === 'reveal') return { value: 'example-only' }
+  if (what === 'apply' && body.dry) {
+    const all = body.yaml.split(/^---\s*$/m).map((t) => ({ kind: /^kind:\s*(\S+)/m.exec(t)?.[1], name: /^metadata:[^\n]*\n(?:\s+.*\n)*?\s+name:\s*(\S+)/m.exec(t)?.[1], ns: /^\s+namespace:\s*(\S+)/m.exec(t)?.[1] || body.ns })).filter((o) => o.kind)
+    if (!all.length) throw new Error('There is no object in this text.')
+    return { total: all.length, objects: all.map((o) => ({ ...o, name: o.name || '?', what: 'new', from: '', to: '' })) }
+  }
   if (method !== 'GET') throw new Error('This is the example cluster, so nothing happened.')
   if (what === 'map') return map()
   if (what === 'kinds') return Object.entries(T).map(([plural, [kind, group]]) => ({ group, version: 'v1', plural, kind, namespaced: !ALONE.includes(plural) }))
   if (what === 'counts') return Object.fromEntries(Object.entries(T).map(([p, t]) => [t[1] ? `${p}.${t[1]}` : p, t[3]().length]))
   if (what === 'table') { const t = T[q.plural]; return { columns: t[2], rows: t[3]().map(([ns, name, ...c]) => ({ ns, name, cells: [name, ...c] })), more: 0 } }
   if (what === 'helm') return HELM.map(([name, ns, chart, version, revision]) => ({ name, ns, chart, version, revision, status: 'deployed' }))
-  if (what === 'history') return [3, 2, 1].map((i) => ({ revision: 39 + i, images: lines.find((l) => l.name === q.name).images, created: back(4000 * (4 - i)) }))
+  if (what === 'object') return thing(q.plural, q.ns, q.name)
+  if (what === 'events') return said(q.names.split(','))
+  if (what === 'load') return usage(q.names.split(','))
+  if (what === 'history') { const l = lines.find((l) => l.ns === q.ns && l.name === q.name); return [3, 2, 1].map((i) => { const t = structuredClone(thing('deployments', l.ns, l.name).spec.template); if (i < 3) t.spec.containers[0].resources.limits.memory = i === 2 ? '384Mi' : '256Mi'; if (i < 2) delete t.spec.containers[0].livenessProbe; return { revision: 39 + i, images: l.images, created: back(4000 * (4 - i)), template: yaml(t) } }) }
   if (what === 'config') return { keys: q.kind === 'Secret' ? [{ key: 'PASSWORD', size: 12 }, { key: 'USERNAME', size: 12 }] : [{ key: 'LOG_LEVEL', value: 'info' }, { key: 'REGION', value: 'eu-central-1' }, { key: 'FEATURE_FLAGS', value: 'new-checkout,fast-search' }] }
-  if (what === 'yaml') return { editable: false, yaml: `# An example, not a real object\napiVersion: ${q.group ? q.group + '/' : ''}v1\nkind: ${T[q.plural]?.[0]}\nmetadata:\n  name: ${q.name}${q.ns ? `\n  namespace: ${q.ns}` : ''}\n  labels:\n    app: ${q.name}\n` }
+  if (what === 'yaml') return { editable: q.plural !== 'secrets', yaml: yaml(thing(q.plural, q.ns, q.name)) }
   throw new Error('The example does not have this.')
 }
 

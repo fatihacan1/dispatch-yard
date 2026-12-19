@@ -4,6 +4,8 @@ mod cluster;
 mod forward;
 mod k8s;
 mod map;
+mod object;
+mod servers;
 mod shell;
 
 use act::{Act, Ref};
@@ -103,16 +105,20 @@ async fn summary(State(r): App) -> Out {
 async fn add(State(r): App, Json(d): Json<Def>) -> Out { let id = r.add(d)?; Ok(Json(json!({ "ok": true, "id": id }))) }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Change { unlocked: Option<bool>, name: Option<String>, ssh_key: Option<String> }
+struct Change { unlocked: Option<bool>, name: Option<String>, group: Option<String>, ssh_key: Option<String>, password: Option<String> }
 async fn change(State(r): App, Path(id): Id, Json(b): Json<Change>) -> Out {
     let key = b.ssh_key.as_deref().map(cluster::key_path).transpose()?;
+    if let Some(p) = b.password { r.get(&id)?.use_password(p); return ok() }
     r.change(&id, |d| {
         if let Some(k) = key { d.ssh_key = k }
         if let Some(u) = b.unlocked { d.unlocked = u }
         if let Some(n) = b.name.filter(|n| !n.trim().is_empty()) { d.name = n.trim().into() }
+        if let Some(g) = b.group { d.group = g.trim().into() }
     })?;
     ok()
 }
+async fn server_list() -> Out { Ok(Json(json!({ "servers": servers::list() }))) }
+async fn server_icon(Path(id): Id) -> Result<Response, Oops> { let (kind, b) = servers::icon(&id)?; Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "max-age=300".into())], b).into_response()) }
 async fn remove(State(r): App, Path(id): Id) -> Out { r.remove(&id)?; ok() }
 async fn retry(State(r): App, Path(id): Id) -> Out { r.get(&id)?.retry(); ok() }
 
@@ -122,6 +128,19 @@ async fn counts(State(r): App, Path(id): Id) -> Out { Ok(Json(act::counts(&r.get
 async fn table(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::table(&r.get(&id)?, &q).await?)) }
 async fn yaml(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(act::yaml(&r.get(&id)?, &q).await?)) }
 async fn apply(State(r): App, Path(id): Id, Query(q): Query<Ref>, body: String) -> Out { Ok(Json(act::apply(&r.get(&id)?, &q, &body).await?)) }
+async fn see(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(object::object(&r.get(&id)?, &q).await?)) }
+async fn erase(State(r): App, Path(id): Id, Query(q): Query<Ref>) -> Out { Ok(Json(object::delete(&r.get(&id)?, &q).await?)) }
+async fn apply_all(State(r): App, Path(id): Id, Json(t): Json<object::Text>) -> Out { Ok(Json(object::apply(&r.get(&id)?, &t).await?)) }
+#[derive(Deserialize)]
+struct These { #[serde(default)] ns: String, names: String }
+async fn events(State(r): App, Path(id): Id, Query(q): Query<These>) -> Out { Ok(Json(object::events(&r.get(&id)?, &q.ns, &q.names).await?)) }
+async fn load(State(r): App, Path(id): Id, Query(q): Query<These>) -> Out { Ok(Json(r.get(&id)?.load(&q.ns, &q.names))) }
+#[derive(Deserialize)]
+struct Key { kind: String, ns: String, name: String, key: String, value: Option<String> }
+async fn set_key(State(r): App, Path(id): Id, Json(k): Json<Key>) -> Out { Ok(Json(object::set_key(&r.get(&id)?, &k.kind, &k.ns, &k.name, &k.key, k.value.as_deref()).await?)) }
+#[derive(Deserialize)]
+struct Machine { name: String, verb: String }
+async fn machine(State(r): App, Path(id): Id, Json(m): Json<Machine>) -> Out { Ok(Json(object::node(&r.get(&id)?, &m.name, &m.verb).await?)) }
 async fn helm(State(r): App, Path(id): Id) -> Out { Ok(Json(act::helm(&r.get(&id)?).await?)) }
 async fn do_act(State(r): App, Path(id): Id, Json(a): Json<Act>) -> Out { Ok(Json(act::act(&r.get(&id)?, &a).await?)) }
 
@@ -176,9 +195,14 @@ fn cluster_routes() -> Router<Arc<Registry>> {
         .route("/counts", get(counts))
         .route("/table", get(table))
         .route("/yaml", get(yaml).put(apply))
+        .route("/object", get(see).delete(erase))
+        .route("/apply", post(apply_all))
+        .route("/events", get(events))
+        .route("/load", get(load))
+        .route("/machine", post(machine))
         .route("/helm", get(helm))
         .route("/history", get(history))
-        .route("/config", get(config))
+        .route("/config", get(config).put(set_key))
         .route("/reveal", post(reveal))
         .route("/act", post(do_act))
         .route("/open", post(open))
@@ -189,12 +213,16 @@ fn cluster_routes() -> Router<Arc<Registry>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Started by ssh, which wants the password: answer, and nothing else.
+    if let Ok(p) = std::env::var("YARD_ANSWER") { println!("{p}"); return Ok(()) }
     #[allow(deprecated)] // the other provider needs a C toolchain with NASM on Windows
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port())).await.map_err(|e| anyhow!("Port {} is not free: {e}", port()))?;
     let registry = Registry::load(std::env::var("YARD_DATA").unwrap_or_else(|_| "data".into()).into())?;
     let app = Router::new()
         .route("/api/clusters", get(clusters).post(add))
+        .route("/api/servers", get(server_list))
+        .route("/api/servers/{id}/icon", get(server_icon))
         .route("/api/clusters/{id}", patch(change).delete(remove))
         .route("/api/clusters/{id}/retry", post(retry))
         .route("/api/summary", get(summary))

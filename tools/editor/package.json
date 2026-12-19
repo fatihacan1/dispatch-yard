@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Builds web/vendor/editor.js, the YAML editor of the page. Only needed to update it.",
+  "scripts": { "build": "esbuild editor.js --bundle --minify --format=esm --target=es2022 --outfile=../../web/vendor/editor.js" },
+  "dependencies": { "@codemirror/autocomplete": "^6", "@codemirror/commands": "^6", "@codemirror/lang-yaml": "^6", "@codemirror/language": "^6", "@codemirror/lint": "^6", "@codemirror/search": "^6", "@codemirror/state": "^6", "@codemirror/view": "^6", "@lezer/highlight": "^1", "js-yaml": "^4" },
+  "devDependencies": { "esbuild": "^0.25" }
+}

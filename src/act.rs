@@ -27,7 +27,7 @@ impl Ref {
         if !self.name.is_empty() { p += &format!("/{}", safe(&self.name)?) }
         Ok(p)
     }
-    fn secret(&self) -> bool { self.group.is_empty() && self.plural == "secrets" }
+    pub fn secret(&self) -> bool { self.group.is_empty() && self.plural == "secrets" }
 }
 
 /// Every kind the cluster knows, its own ones (CRDs) included.
@@ -105,14 +105,20 @@ pub async fn table(c: &Arc<Cluster>, r: &Ref) -> Result<Value> {
 /// The object as YAML, without the bookkeeping of the server. The values of a Secret never leave this program here.
 pub async fn yaml(c: &Arc<Cluster>, r: &Ref) -> Result<Value> {
     let mut o = get(&c.client()?, &r.path()?).await?;
-    if let Some(m) = o["metadata"].as_object_mut() {
-        m.remove("managedFields");
-        if let Some(a) = m.get_mut("annotations").and_then(Value::as_object_mut) { a.remove("kubectl.kubernetes.io/last-applied-configuration"); }
-    }
+    tidy(&mut o);
     if r.secret() { hide(&mut o) }
     Ok(json!({ "yaml": serde_yaml_ng::to_string(&o)?, "editable": !r.secret() }))
 }
-fn hide(o: &mut Value) {
+/// Takes out the bookkeeping nobody reads.
+pub fn tidy(o: &mut Value) {
+    let Some(m) = o["metadata"].as_object_mut() else { return };
+    m.remove("managedFields");
+    if let Some(a) = m.get_mut("annotations").and_then(Value::as_object_mut) {
+        a.remove("kubectl.kubernetes.io/last-applied-configuration");
+        if a.is_empty() { m.remove("annotations"); }
+    }
+}
+pub fn hide(o: &mut Value) {
     for part in ["data", "stringData"] {
         if let Some(d) = o.get_mut(part).and_then(Value::as_object_mut) { for v in d.values_mut() { *v = "(hidden)".into() } }
     }
@@ -124,7 +130,7 @@ pub async fn apply(c: &Arc<Cluster>, r: &Ref, text: &str) -> Result<Value> {
     let o: Value = serde_yaml_ng::from_str(text).map_err(|e| anyhow!("This is not valid YAML: {e}"))?;
     if str_at(&o, "/metadata/name") != r.name || str_at(&o, "/metadata/namespace") != r.ns { bail!("The name and namespace of an object cannot be changed here.") }
     send(&cl, "PUT", &r.path()?, "application/json", Some(&o)).await?;
-    c.cache.lock().unwrap().remove("map");
+    c.forget();
     Ok(json!({ "ok": true }))
 }
 
@@ -171,7 +177,9 @@ pub async fn history(c: &Arc<Cluster>, ns: &str, name: &str) -> Result<Value> {
     let l = get(&c.client()?, &format!("/apis/apps/v1/namespaces/{}/replicasets", safe(ns)?)).await?;
     Ok(revisions(&l, name).into_iter().map(|(n, r)| {
         let images: Vec<Value> = arr(r, "/spec/template/spec/containers").map(|c| c["image"].clone()).collect();
-        json!({ "revision": n, "created": r["metadata"]["creationTimestamp"], "running": r["status"]["replicas"], "images": images })
+        let mut t = r["spec"]["template"].clone();
+        if let Some(l) = t["metadata"]["labels"].as_object_mut() { l.remove("pod-template-hash"); }
+        json!({ "revision": n, "created": r["metadata"]["creationTimestamp"], "running": r["status"]["replicas"], "images": images, "template": serde_yaml_ng::to_string(&t).unwrap_or_default() })
     }).collect())
 }
 fn revisions<'a>(l: &'a Value, deployment: &str) -> Vec<(u64, &'a Value)> {
@@ -235,7 +243,7 @@ pub async fn act(c: &Arc<Cluster>, a: &Act) -> Result<Value> {
         }
         (v, k) => bail!("\"{v}\" is not something a {k} can do."),
     };
-    c.cache.lock().unwrap().remove("map");
+    c.forget();
     Ok(json!({ "ok": true }))
 }
 
