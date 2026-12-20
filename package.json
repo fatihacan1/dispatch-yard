@@ -9,6 +9,7 @@
     "postinstall": "node tools/program.mjs get",
     "build": "cargo build --release",
     "yard": "node tools/program.mjs start",
+    "publish-program": "node tools/publish.mjs",
     "test": "cargo test && node tests/page.mjs"
   }
 }

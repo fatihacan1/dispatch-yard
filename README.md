@@ -50,13 +50,14 @@ No cluster at hand? Pick **Example** in the list of clusters: a full made-up sho
 ```bash
 git clone https://github.com/fatihacan1/dispatch-yard
 cd dispatch-yard
-npm install        # gets the program for Windows or macOS
+npm install        # gets the program
 npm run yard       # http://127.0.0.1:3270
 ```
 
-The program is built by [GitHub](.github/workflows/build.yml) from this repository, and its checksum is compared after the download.
-To build it yourself, or on Linux, you need [Rust](https://rustup.rs) 1.95 or newer: `cargo run --release`. From then on `npm run yard` uses
-what you build in that folder.
+On Windows `npm install` downloads the built program from the branch [`bin`](https://github.com/fatihacan1/dispatch-yard/tree/bin) and checks it.
+On a Mac or Linux it builds it, which needs [Rust](https://rustup.rs) 1.95 or newer.
+
+To work on Yard, run `cargo run --release`. From then on `npm run yard` uses what you build in that folder.
 
 `YARD_PORT` changes the port and `YARD_DATA` the folder for the list of clusters (default: `data`).
 
