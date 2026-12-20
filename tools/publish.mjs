@@ -1,4 +1,5 @@
-// Builds Yard for this computer's system and puts it into the branch "bin", where "npm install" gets it. Run it after a change is pushed:
+// Builds Yard for this computer's system and puts it into the branch "bin", where "npm install" gets it. Then it pushes main, so nobody gets the new source before
+// its program. Commit a change, then:
 //   npm run publish-program
 // The branch is always one commit, so old programs do not pile up. Programs of other systems stay as they are.
 import { createHash } from 'crypto'
@@ -14,7 +15,7 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio
 if (git(root, 'status', '--porcelain')) throw new Error('Commit your changes first: the program must match the source.')
 git(root, 'fetch', '-q', 'origin')
 const commit = git(root, 'rev-parse', 'HEAD')
-if (commit !== git(root, 'rev-parse', 'origin/main')) throw new Error('Push main first: the program must match the source.')
+try { git(root, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD') } catch { throw new Error('GitHub has changes that are not here. Pull them first.') }
 
 // Names of folders on this computer do not belong in a public program. crt-static: Windows without the Visual C++ runtime.
 const flags = [`--remap-path-prefix=${homedir()}=/home`, `--remap-path-prefix=${root.replace(/[\\/]$/, '')}=/yard`, ...(win ? ['-Ctarget-feature=+crt-static'] : [])]
@@ -40,5 +41,6 @@ try {
   for (const k of ['user.name', 'user.email']) git(dir, 'config', k, git(root, 'log', '-1', k === 'user.name' ? '--format=%an' : '--format=%ae'))
   git(dir, 'commit', '-qm', `Programs built from ${commit.slice(0, 7)}`)
   git(dir, 'push', '-qf', url, 'new:bin')
-  console.log(`${file} is in the branch "bin".`)
+  git(root, 'push', '-q', 'origin', 'HEAD:main')
+  console.log(`${file} is in the branch "bin", and main is pushed.`)
 } finally { rmSync(dir, { recursive: true, force: true }) }
