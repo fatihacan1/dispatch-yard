@@ -1,0 +1,9 @@
+{
+  "programs": {
+    "win32-x64": {
+      "file": "yard-win32-x64-8b41bdba9437.gz",
+      "sha256": "8b41bdba9437da9590b0ee158bbb245c1ffb49a6cb7badfaa38b457179bb574d",
+      "commit": "b49ee6b4e6a73e5c6c5d8fac168cfc63ed38a323"
+    }
+  }
+}
