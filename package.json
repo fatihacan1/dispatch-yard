@@ -4,9 +4,11 @@
   "private": true,
   "license": "MIT",
   "description": "See what runs in your Kubernetes clusters and where it is broken, for Dispatch",
+  "engines": { "node": ">=20" },
   "scripts": {
+    "postinstall": "node tools/program.mjs get",
     "build": "cargo build --release",
-    "yard": "cargo run --release --quiet",
+    "yard": "node tools/program.mjs start",
     "test": "cargo test && node tests/page.mjs"
   }
 }

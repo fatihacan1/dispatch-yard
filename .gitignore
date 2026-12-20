@@ -3,3 +3,4 @@
 *.log
 /shots
 node_modules
+/bin

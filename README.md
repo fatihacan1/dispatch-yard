@@ -43,17 +43,20 @@ No cluster at hand? Pick **Example** in the list of clusters: a full made-up sho
 
 ## Run
 
-You need [Rust](https://rustup.rs) 1.95 or newer, and `ssh` for clusters on your own servers.
+**In Dispatch:** open *Tools > Market* and install Yard. That is all.
+
+**Without Dispatch** you need [Node](https://nodejs.org) 20 or newer, and `ssh` for clusters on your own servers:
 
 ```bash
-cargo run --release        # http://127.0.0.1:3270
+git clone https://github.com/fatihacan1/dispatch-yard
+cd dispatch-yard
+npm install        # gets the program for Windows or macOS
+npm run yard       # http://127.0.0.1:3270
 ```
 
-In Dispatch, add it by hand as a tool (`~/.dispatch/custom-tools.json`):
-
-```json
-{ "id": "yard", "name": "Yard", "command": "npm run yard", "cwd": "<this folder>", "page": "http://127.0.0.1:3270", "autostart": true, "agents": true }
-```
+The program is built by [GitHub](.github/workflows/build.yml) from this repository, and its checksum is compared after the download.
+To build it yourself, or on Linux, you need [Rust](https://rustup.rs) 1.95 or newer: `cargo run --release`. From then on `npm run yard` uses
+what you build in that folder.
 
 `YARD_PORT` changes the port and `YARD_DATA` the folder for the list of clusters (default: `data`).
 
