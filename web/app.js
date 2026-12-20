@@ -269,4 +269,6 @@ function App() {
   return html`<header class="top"><${Switcher} list=${list} c=${c} refresh=${refresh} />${c?.phase === 'ready' && html`<nav class="pages" aria-label="Pages">${PAGES.map(([k, w, i]) => html`<a key=${k} href=${link(c.id, k)} aria-current=${k === tab ? 'page' : null}><${Icon} name=${i} size="22" /><span>${w}</span></a>`)}</nav><${Lock} c=${c} refresh=${refresh} />`}</header>
     <main>${adding || !c ? html`<${Add} refresh=${refresh} />` : html`<${Cluster} key=${c.id} c=${c} r=${{ ...r, tab }} refreshList=${refresh} />`}</main>`
 }
+// Dispatch closes a tool's page when another one comes to the front. This one wants to be as it was left: the open app, half-written YAML, a shell.
+if (parent !== window) parent.postMessage({ type: 'dispatch:tool-status', status: { keep: true } }, '*')
 render(html`<${App} />`, document.getElementById('app'))
